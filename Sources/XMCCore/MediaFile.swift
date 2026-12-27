@@ -69,6 +69,16 @@ final class Interrupt: @unchecked Sendable {
     func set() { lock.withLock { flag = true } }
 }
 
+/// Where a file comes from. A sandboxed process cannot open paths; it gets handles instead.
+struct MediaSource {
+    let url: URL
+    /// Opened by someone else, for reading only. Each opening needs its own, because copies of a
+    /// handle share their position.
+    var handles: (() -> FileHandle?)?
+    /// Not on a server.
+    var isLocal: Bool { url.isFileURL }
+}
+
 /// An open container: reads packets for the chosen video and audio streams.
 final class MediaFile: @unchecked Sendable {
     private(set) var context: UnsafeMutablePointer<AVFormatContext>
@@ -85,8 +95,13 @@ final class MediaFile: @unchecked Sendable {
     private let openedSize: UInt64
     private let interrupt: Interrupt
     private let url: URL
+    private let handle: FileHandle?
+    private var input: UnsafeMutablePointer<AVIOContext>?
 
-    init(url: URL, interrupt: Interrupt = Interrupt()) throws {
+    convenience init(url: URL, interrupt: Interrupt = Interrupt()) throws { try self.init(MediaSource(url: url), interrupt: interrupt) }
+
+    init(_ source: MediaSource, interrupt: Interrupt = Interrupt()) throws {
+        let url = source.url
         self.url = url
         self.interrupt = interrupt
         var ctx: UnsafeMutablePointer<AVFormatContext>? = avformat_alloc_context()
@@ -102,14 +117,31 @@ final class MediaFile: @unchecked Sendable {
                 av_dict_set(&options, key, value, 0)
             }
         }
+        if let handles = source.handles {
+            guard let handle = handles() else { throw MediaError("Could not open \(url.lastPathComponent)") }
+            self.handle = handle
+            var settings: OpaquePointer?
+            defer { av_dict_free(&settings) }
+            av_dict_set(&settings, "fd", String(handle.fileDescriptor), 0)
+            let ret = avio_open2(&input, "fd:", AVIO_FLAG_READ, nil, &settings)
+            guard ret >= 0 else {
+                avformat_free_context(ctx)
+                throw MediaError("Could not open \(url.lastPathComponent)", code: ret)
+            }
+            ctx?.pointee.pb = input // the name is then only a hint about the format
+        } else {
+            handle = nil
+        }
         // The explicit protocol keeps names containing ":" from being parsed as URLs.
         let ret = avformat_open_input(&ctx, url.isFileURL ? "file:" + url.path : url.absoluteString, nil, &options)
         guard ret >= 0, let opened = ctx else {
+            avio_closep(&input)
             throw MediaError("Could not open \(url.lastPathComponent)", code: ret)
         }
         let probed = avformat_find_stream_info(opened, nil)
         guard probed >= 0 else {
             avformat_close_input(&ctx)
+            avio_closep(&input)
             throw MediaError("Could not read \(url.lastPathComponent)", code: probed)
         }
 
@@ -123,13 +155,14 @@ final class MediaFile: @unchecked Sendable {
         let audio = best(AVMEDIA_TYPE_AUDIO, related: video?.pointee.index ?? -1)
         guard video != nil || audio != nil else {
             avformat_close_input(&ctx)
+            avio_closep(&input)
             throw MediaError("\(url.lastPathComponent) has no playable video or audio")
         }
 
         func codecName(_ stream: UnsafeMutablePointer<AVStream>) -> String {
             String(cString: avcodec_get_name(stream.pointee.codecpar.pointee.codec_id))
         }
-        openedSize = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? UInt64 ?? 0
+        openedSize = Self.attributes(url, handle)?.size ?? 0
         let start = opened.pointee.start_time
         var duration = opened.pointee.duration
         // Recordings whose clock jumps look hours long. No real video needs under 8 kbit/s.
@@ -188,6 +221,7 @@ final class MediaFile: @unchecked Sendable {
     deinit {
         var ctx: UnsafeMutablePointer<AVFormatContext>? = context
         avformat_close_input(&ctx)
+        avio_closep(&input) // FFmpeg leaves an input that it did not open itself
     }
 
     func stream(_ index: Int32) -> UnsafeMutablePointer<AVStream>? {
@@ -255,9 +289,14 @@ final class MediaFile: @unchecked Sendable {
 
     /// Size of the file if it changed within the last few seconds, else nil.
     private func writtenSize() -> UInt64? {
-        guard let values = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let changed = values[.modificationDate] as? Date, Date().timeIntervalSince(changed) < 5 else { return nil }
-        return values[.size] as? UInt64
+        guard let now = Self.attributes(url, handle), Date().timeIntervalSince(now.changed) < 5 else { return nil }
+        return now.size
+    }
+
+    private static func attributes(_ url: URL, _ handle: FileHandle?) -> (size: UInt64, changed: Date)? {
+        var info = stat()
+        guard handle.map({ fstat($0.fileDescriptor, &info) }) ?? (url.isFileURL ? stat(url.path, &info) : -1) == 0 else { return nil }
+        return (UInt64(max(0, info.st_size)), Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9))
     }
 
     private func select(_ request: Restart, in buffer: PacketBuffer) {

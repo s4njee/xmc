@@ -11,11 +11,11 @@ final class EarlierSubtitles: @unchecked Sendable {
     private let queue = DispatchQueue(label: "xmc.earlier-subtitles", qos: .userInitiated)
     private let lock = NSLock()
     private var latest = 0
-    private let url: URL
+    private let source: MediaSource
     private var file: MediaFile?
     private var failed = false
 
-    init(url: URL) { self.url = url }
+    init(_ source: MediaSource) { self.source = source }
 
     /// Hands over every subtitle packet from the time before `target`. A newer request, or
     /// `cancel`, ends this one.
@@ -31,7 +31,7 @@ final class EarlierSubtitles: @unchecked Sendable {
     private func run(_ target: Double, _ ticket: Int, _ handle: (Packet) -> Void) {
         guard isCurrent(ticket), !failed else { return }
         if file == nil {
-            guard let opened = try? MediaFile(url: url) else { failed = true; return }
+            guard let opened = try? MediaFile(source) else { failed = true; return }
             // Something has to tell how far we are, as subtitles can be minutes apart. Audio is smallest.
             let guide = (opened.audioStream ?? opened.videoStream)?.pointee.index
             for i in 0..<Int32(opened.context.pointee.nb_streams) where i != guide && !opened.subtitleStreams.contains(i) {
