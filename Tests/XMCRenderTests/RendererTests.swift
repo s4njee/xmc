@@ -74,30 +74,65 @@ final class RendererTests: XCTestCase {
             let frame = VideoFrame(pixelBuffer: made.pixelBuffer, pts: 0, duration: 1, color: color, pixelAspect: aspect)
             XCTAssertEqual(SubtitleBurner.geometry(frame).viewWidth, Int(64 * aspect), name)
             // White at half strength on the left and full on the right: 16x8 of the frame's pixels, at (24, 16).
-            let pixels = (0..<16 * 8).flatMap { [UInt8](repeating: $0 % 16 < 8 ? 128 : 255, count: 4) }
+            var pixels = [UInt8](repeating: 255, count: 16 * 8 * 4)
+            for i in 0..<16 * 8 where i % 16 < 8 { for c in 0..<4 { pixels[i * 4 + c] = 128 } }
             let image = SubtitleImage(pixels: pixels, width: 16, height: 8, x: 24 * aspect, y: 16, displayWidth: 16 * aspect, displayHeight: 8)
             let before = [codes(frame.pixelBuffer, 0, color.bitDepth), codes(frame.pixelBuffer, 1, color.bitDepth)]
             let result = try XCTUnwrap(SubtitleBurner().burn(image, into: frame), name)
             XCTAssertEqual(CVPixelBufferGetPixelFormatType(result), format, name)
             XCTAssertEqual(codes(frame.pixelBuffer, 0, color.bitDepth), before[0], "\(name): the original changed")
             for plane in 0..<2 {
-                let after = codes(result, plane, color.bitDepth), step = plane + 1, wanted = plane == 0 ? (16 + 219 * white) * Double(unit) : Double(128 * unit)
+                let after = codes(result, plane, color.bitDepth), step = plane + 1
+                let level: Double = plane == 0 ? 16 + 219 * white : 128
+                let wanted: Double = level * Double(unit)
                 for y in 0..<32 / step { for x in 0..<64 / step { for c in 0..<step {
                     let old = Double(before[plane][y][x * step + c]), new = Double(after[y][x * step + c])
-                    let covered = !(24..<40).contains(x * step) || !(16..<24).contains(y * step) ? 0 : x * step < 32 ? 128.0 / 255 : 1
-                    XCTAssertEqual(new, old * (1 - covered) + wanted * covered, accuracy: covered == 0 ? 0 : Double(unit), "\(name) plane \(plane) at \(x), \(y)")
+                    let inside: Bool = (24..<40).contains(x * step) && (16..<24).contains(y * step)
+                    let covered: Double = !inside ? 0 : x * step < 32 ? 128.0 / 255 : 1
+                    let expected: Double = old * (1 - covered) + wanted * covered
+                    XCTAssertEqual(new, expected, accuracy: covered == 0 ? 0 : Double(unit), "\(name) plane \(plane) at \(x), \(y)")
                 } } }
             }
         }
         // A red one, at an odd place that sticks out of the picture.
         let frame = try makeFrame(sdr, format: small, width: 64, height: 32) { c, _, _ in c == 0 ? 60 : 128 }
-        let red = SubtitleImage(pixels: (0..<100).flatMap { _ in [UInt8(0), 0, 255, 255] }, width: 10, height: 10, x: 57, y: 25, displayWidth: 10, displayHeight: 10)
+        let redPixels: [UInt8] = (0..<400).map { $0 % 4 < 2 ? 0 : 255 }
+        let red = SubtitleImage(pixels: redPixels, width: 10, height: 10, x: 57, y: 25, displayWidth: 10, displayHeight: 10)
         let result = try XCTUnwrap(SubtitleBurner().burn(red, into: frame))
         XCTAssertEqual(codes(result, 0, 8)[28][60], 63, accuracy: 1) // 16 + 219 * 0.2126
         XCTAssertEqual(codes(result, 1, 8)[14][60], 102, accuracy: 1)
         XCTAssertEqual(codes(result, 1, 8)[14][61], 240, accuracy: 1)
         XCTAssertEqual(codes(result, 0, 8)[24][60], 60)
         XCTAssertEqual(codes(result, 0, 8)[28][56], 60)
+    }
+
+    /// 4K HDR at 60 fps leaves 16 ms for a frame. Needs `swift test -c release -Xswiftc -enable-testing`.
+    func testBurningIsFastEnoughFor4K() throws {
+        #if DEBUG
+        throw XCTSkip("only an optimised build says anything about speed")
+        #else
+        let color = ColorInfo(matrix: .bt2020, primaries: .bt2020, transfer: .pq, bitDepth: 10)
+        let frame = try makeFrame(color, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, width: 3840, height: 2160) { c, x, _ in c == 0 ? 200 + x % 500 : 512 }
+        // Two long lines: a third of it covered.
+        var pixels = [UInt8](repeating: 0, count: 3000 * 400 * 4)
+        for i in stride(from: 0, to: 3000 * 400, by: 3) {
+            let grey = UInt8(i % 256)
+            for c in 0..<4 { pixels[i * 4 + c] = grey }
+        }
+        let burner = SubtitleBurner()
+        var times: [Double] = []
+        for _ in 0..<3 {
+            let image = SubtitleImage(pixels: pixels, width: 3000, height: 400, x: 420, y: 1700, displayWidth: 3000, displayHeight: 400)
+            for _ in 0..<20 {
+                let start = CFAbsoluteTimeGetCurrent()
+                XCTAssertNotNil(burner.burn(image, into: frame))
+                times.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            }
+        }
+        let new = stride(from: 0, to: 60, by: 20).map { times[$0] }.max()!, usual = times.sorted()[30]
+        print(String(format: "BURN 4K: %.1f ms a frame, %.1f ms for a new subtitle", usual, new))
+        XCTAssertLessThan(usual, 12)
+        #endif
     }
 
     private func codes(_ buffer: CVPixelBuffer, _ plane: Int, _ depth: Int) -> [[Int]] {

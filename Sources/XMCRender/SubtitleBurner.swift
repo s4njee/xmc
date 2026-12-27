@@ -90,7 +90,8 @@ final class SubtitleBurner {
         var chroma = Layer(x: x0 >> sx, y: y0 >> sy, width: width >> sx, height: height >> sy, channels: 2)
         chroma.cover = .init(repeating: 0, count: chroma.width * chroma.height)
         chroma.values = .init(repeating: 0, count: chroma.width * chroma.height * 2)
-        let share = 1 / Float(1 << (sx + sy))
+        let share = 1 / Float(1 << (sx + sy)), zero = 128 * unit
+        let blueScale = chromaScale / (2 * (1 - Float(kb))), redScale = chromaScale / (2 * (1 - Float(kr)))
         var last: (key: UInt32, rgb: SIMD3<Float>) = (0, .zero) // most of a subtitle is one colour
         for y in 0..<height {
             for x in 0..<width {
@@ -98,16 +99,18 @@ final class SubtitleBurner {
                 guard p >> 24 != 0 else { continue }
                 let a = Float(p >> 24) / 255
                 if p != last.key {
-                    let rgb = simd_min(SIMD3(Float(p >> 16 & 255), Float(p >> 8 & 255), Float(p & 255)) / 255 / a, SIMD3(repeating: 1))
+                    let parts = SIMD3<Float>(Float(p >> 16 & 255), Float(p >> 8 & 255), Float(p & 255))
+                    let rgb: SIMD3<Float> = simd_min(parts / (255 * a), SIMD3<Float>(repeating: 1))
                     last = (p, Self.encoded(rgb, color.transfer))
                 }
                 let l = simd_dot(last.rgb, weights)
                 luma.cover[at] = a
                 luma.values[at] = (l * lumaScale + lumaZero) * a
                 let c = (y >> sy) * chroma.width + x >> sx
-                chroma.cover[c] += a * share
-                chroma.values[c * 2] += ((last.rgb.z - l) / (2 * (1 - Float(kb))) * chromaScale + 128 * unit) * a * share
-                chroma.values[c * 2 + 1] += ((last.rgb.x - l) / (2 * (1 - Float(kr))) * chromaScale + 128 * unit) * a * share
+                let part = a * share
+                chroma.cover[c] += part
+                chroma.values[c * 2] += ((last.rgb.z - l) * blueScale + zero) * part
+                chroma.values[c * 2 + 1] += ((last.rgb.x - l) * redScale + zero) * part
             }
         }
         return [luma, chroma]

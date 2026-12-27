@@ -68,7 +68,7 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 |---|---|
 | E0.1 to E0.4, E0.6 | Done. A Swift package plus `scripts/build-app.sh`, not an Xcode project. dav1d and libass come from Homebrew and need macOS 26, so a macOS 14 release needs them built from source |
 | E0.5 CI | Runs the tests that need no display or sound device. Open: blocking merges, a repository setting |
-| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film (640×360, volume at zero, pictures taken on time but not drawn) at normal speed grew memory by 3 MB, and none of its 172,560 pictures was more than 31 ms late. At 4x speed memory also grew by 3 MB. In the first of two such runs one picture came 1.2 s late, on a heavily loaded Mac; in the second none of 155,950 was over 0.1 s late. Open: CPU use against QuickTime |
+| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film (640×360, volume at zero, pictures taken on time but not drawn) at normal speed grew memory by 3 MB, and none of its 172,560 pictures was more than 31 ms late. At 4x speed memory also grew by 3 MB. In the first of two such runs one picture came 1.2 s late, on a heavily loaded Mac; in the second none of 155,950 was over 0.1 s late. 4K HEVC 10-bit takes less CPU than the system's own player, see the [scorecard](docs/scorecard.md) |
 | E1.6 | Decided: keep our own clock |
 | E1.7 to E1.11 | Done and tested |
 | E2.1 to E2.10 | Done; colours, scaling and dithering tested against reference values. Moving between a 165 Hz and a 60 Hz display is tested, and that decoded pictures share their memory with the GPU. Ten minutes of 24 fps on the 165 Hz display: no frame dropped, but on this busy Mac about one in five changed a refresh (6 ms) early or late, although the planned times were even. On the 60 Hz display 0.1% were uneven. Open: the 165 Hz run on an idle Mac |
@@ -79,10 +79,10 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 | E5.1 to E5.3, E5.6 | Done and tested. Rotated and Dolby Vision profile 5 video always uses the Metal path |
 | E5.4, E5.5 | `scripts/energy.sh` is written, never run: it needs an administrator password and an idle Mac |
 | E6.1 to E6.4, E6.6, E6.7 | Done and tested. After a seek, subtitles from the 10 seconds before are read again; not for network files or broadcast recordings |
-| E6.5 | Other scripts work. Emoji show boxes: libass cannot draw Apple's colour font |
+| E6.5 | Done and tested, for eight other scripts and for emoji. libass cannot draw Apple's colour font, so it lays out a square and the system draws the emoji there, upright and without an outline |
 | E7.1 to E7.3, E7.5, E7.8 to E7.12 | Done; the logic, commands and controls are tested |
 | E7.4, E7.7 | Written. Open: a notched display, real media keys and AirPods |
-| E7.6 | Done and tested. Subtitles do not appear in the Picture in Picture window |
+| E7.6 | Done and tested. Subtitles are put into the frames while the window is open, 4 ms for a 4K frame |
 | E7.13 | Not checked: needs an AirPlay device |
 | E8.1 to E8.4 | Done and tested: HTTP, HLS, dropped connections, files still being written, 8K, and a 120 GB file |
 | E8.5 | `XMCFuzz` found no crash in about 18,000 damaged files. `.github/workflows/fuzz.yml` runs it for 30 minutes every night once it is on `main`. Open: a first night |

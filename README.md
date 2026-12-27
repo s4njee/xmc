@@ -83,7 +83,8 @@ A dash means that we did not check it. Sources: [IINA's README](https://github.c
   picture adjustments remembered per file, and [your own Metal shaders](shaders/sharpen.metal).
 - **HDR:** HDR10, HLG, and Dolby Vision profile 5. Profile 8 plays its HDR10 base layer.
 - **Sound:** up to 7.1, 0.25× to 4× speed with natural pitch, track switching, delay.
-- **Subtitles:** SRT, WebVTT, ASS, PGS and VobSub, embedded or next to the file.
+- **Subtitles:** SRT, WebVTT, ASS, PGS and VobSub, embedded or next to the file, with colour emoji,
+  also in the Picture in Picture window.
 - **Network:** HTTP(S) files and HLS, with buffering and reconnecting.
 - **Mac:** Picture in Picture, Now Playing and media keys, full screen, seek previews, chapters,
   resume, and playlists from a folder.
@@ -91,7 +92,6 @@ A dash means that we did not check it. Sources: [IINA's README](https://github.c
 ### Known limits
 
 - HDR has been verified by calculation, not yet on an HDR display.
-- Emoji in subtitles show as boxes. Subtitles do not appear in the Picture in Picture window.
 - No Dolby Digital or DTS passthrough to a receiver.
 - Files are decoded inside the app, not yet in a [separate sandboxed process](docs/decisions.md).
 
