@@ -48,7 +48,7 @@ public final class PlaybackStats: @unchecked Sendable {
     /// Share of frames shown for a number of refreshes that perfect pacing would never use.
     /// 24 fps at 165 Hz needs 6.875 refreshes a frame, so 6 and 7 are right and 5 or 8 is judder.
     public var judder: Double {
-        let (shown, refresh) = lock.withLock { (shown, refreshInterval) }
+        let (shown, refresh): ([Presentation], Double) = lock.withLock { (self.shown, self.refreshInterval) }
         guard shown.count > 2 else { return 0 }
         var bad = 0
         for (next, this) in zip(shown.dropFirst(), shown) {
