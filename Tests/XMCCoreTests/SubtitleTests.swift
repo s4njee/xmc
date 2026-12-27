@@ -179,6 +179,25 @@ final class SubtitleTests: XCTestCase {
         XCTAssertEqual(p.subtitles.image(at: 1.5, geometry)?.pixels, try script("Ça va très bien").image(at: 1.5, geometry)?.pixels)
     }
 
+    /// The line runs from 4 to 5.5 s, and the seek lands on the keyframe at 5 s.
+    func testSubtitleThatBeganBeforeTheKeyframeIsShownAfterASeek() throws {
+        var options = Player.Options()
+        options.volume = 0
+        options.startTime = 5.2 // as when resuming: nothing earlier has been read
+        let p = Player(url: try url("subs.mkv"), options: options)
+        defer { p.close() }
+        p.open()
+        for _ in 0..<500 where p.currentState != .playing { usleep(10_000) }
+        p.selectSubtitle(1)
+        for _ in 0..<200 where p.subtitles.image(at: 5.3, geometry) == nil { usleep(10_000) }
+        XCTAssertNotNil(p.subtitles.image(at: 5.3, geometry))
+        XCTAssertNil(p.subtitles.image(at: 5.6, geometry))
+        for _ in 0..<20 { p.seek(to: .random(in: 0...9)) } // a newer seek ends the reading for an older one
+        p.seek(to: 1.5)
+        for _ in 0..<200 where p.subtitles.image(at: 1.5, geometry) == nil { usleep(10_000) }
+        XCTAssertNotNil(p.subtitles.image(at: 1.5, geometry))
+    }
+
     func testEmbeddedTracksSwitchDuringPlaybackWithoutARestart() throws {
         var options = Player.Options()
         options.volume = 0

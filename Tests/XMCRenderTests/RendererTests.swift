@@ -198,6 +198,24 @@ final class RendererTests: XCTestCase {
         for y in [1, 8, 14] { XCTAssertEqual(pixel(16, y).x, 1023 * 110 / 219, accuracy: 12, "row \(y) shows the middle") }
     }
 
+    /// What the decoder wrote is what the GPU reads: the same memory, on every plane.
+    func testDecodedPicturesReachTheGPUWithoutACopy() throws {
+        let media = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("samples/media")
+        let renderer = try VideoRenderer(device: try XCTUnwrap(MTLCreateSystemDefaultDevice()))
+        for (name, formats) in [("h264_aac_24.mp4", [MTLPixelFormat.r8Unorm, .rg8Unorm]), ("hevc10_eac3_60.mkv", [.r16Unorm, .rg16Unorm])] {
+            let url = media.appendingPathComponent(name)
+            try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "run scripts/make-samples.sh")
+            let frame = try XCTUnwrap(FrameGrabber(url: url).grab(1))
+            let surface = try XCTUnwrap(CVPixelBufferGetIOSurface(frame.pixelBuffer)?.takeUnretainedValue(), name)
+            for (plane, format) in formats.enumerated() {
+                let texture = try XCTUnwrap(renderer.texture(frame.pixelBuffer, format, plane: plane).flatMap(CVMetalTextureGetTexture))
+                XCTAssertEqual(texture.iosurface.map(IOSurfaceGetID), IOSurfaceGetID(surface), "\(name), plane \(plane)")
+                XCTAssertEqual(texture.iosurfacePlane, plane)
+            }
+        }
+    }
+
     func testRefreshEstimateFollowsTheDisplay() throws {
         var estimate = RefreshEstimate(), time = 100.0
         func run(_ hz: Double, _ callbacks: Int, skipping every: Int = .max) -> Double? {

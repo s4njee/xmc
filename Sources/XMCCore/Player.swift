@@ -62,6 +62,7 @@ public final class Player: @unchecked Sendable {
     private var volume: Float
     private var state = State.idle
     private var file: MediaFile?
+    private var earlierSubtitles: EarlierSubtitles?
     private var output: AudioOutput?
     private var hasVideo = false
     private var timer: DispatchSourceTimer?
@@ -203,6 +204,8 @@ public final class Player: @unchecked Sendable {
         flags.withLock { closed = true }
         queue.sync {
             stopTimer()
+            earlierSubtitles?.cancel()
+            earlierSubtitles = nil
             packets.abort()
             frames.abort()
             output?.stop()
@@ -288,6 +291,12 @@ public final class Player: @unchecked Sendable {
             spawn("xmc.video") { self.runVideo(video) }
         } else if file.videoStream != nil {
             spawn("xmc.drain") { Self.discard(.video, from: packets) }
+        }
+        // Not over the network, where it would compete with playback, nor for recordings, whose
+        // times may have been repaired on the way here.
+        if !file.subtitleStreams.isEmpty, url.isFileURL, file.context.pointee.iformat.pointee.flags & AVFMT_TS_DISCONT == 0 {
+            earlierSubtitles = EarlierSubtitles(url: url)
+            readEarlierSubtitles(before: start)
         }
         if !file.subtitleStreams.isEmpty { spawn("xmc.subtitles") { self.runSubtitles() } }
         if let output { spawn("xmc.audio") { self.runAudio(file: file, ring: output.ring) } }
@@ -384,6 +393,15 @@ public final class Player: @unchecked Sendable {
         packets.restart(restart)
         if state != .opening { set(.seeking) }
         startTimer()
+        if moveDemuxer, exact { readEarlierSubtitles(before: target) }
+    }
+
+    private func readEarlierSubtitles(before target: Double) {
+        guard target > 0 else { return }
+        earlierSubtitles?.read(before: target) { [weak self] packet in
+            guard let self else { return PacketBuffer.release(packet) }
+            if subtitles.handle(packet) { onDisplayNeeded?() }
+        }
     }
 
     /// Every frame decoded from this position is later than the target: move the demuxer back.
