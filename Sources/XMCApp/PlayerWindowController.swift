@@ -134,6 +134,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         pip.duration = { [weak self] in self?.info?.duration ?? 0 }
         pip.onChange = { [weak self] active, problem in
             guard let self else { return }
+            view.burnsSubtitles = active
             if !active { wantsPiP = false }
             if let problem { show(problem) }
         }

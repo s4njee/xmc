@@ -19,6 +19,9 @@ public final class PlayerView: NSView {
     public var prefersDirect = false { didSet { updatePath() } }
     /// For Picture in Picture.
     public var directLayer: AVSampleBufferDisplayLayer { presenter.layer }
+    /// Put subtitles into the frames on the direct path, for a window that shows nothing else.
+    public var burnsSubtitles = false { didSet { if isDirect { presenter.setBurning(burnsSubtitles) } } }
+    var burntFrames: Int { presenter.burntFrames }
     var hasDirectSubtitle: Bool { !presenter.subtitleLayer.isHidden && presenter.subtitleLayer.contents != nil }
     public var directStatistics: (frames: Int, worstClockError: Double) { presenter.statistics }
 
@@ -82,6 +85,7 @@ public final class PlayerView: NSView {
         let current = driver.suspend()
         isDirect = true
         presenter.start(player, current: current)
+        presenter.setBurning(burnsSubtitles)
         layoutDirect()
         presenter.layer.isHidden = false // above the Metal picture, which stays until this one has something
     }

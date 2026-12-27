@@ -62,6 +62,55 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    /// For Picture in Picture, subtitles go into the frames. Everything around them must stay.
+    func testBurningASubtitleIntoAFrame() throws {
+        let sdr = ColorInfo(matrix: .bt709, primaries: .bt709, transfer: .sdr, bitDepth: 8), sd = ColorInfo(matrix: .bt601, primaries: .bt601, transfer: .sdr, bitDepth: 8)
+        let pq = ColorInfo(matrix: .bt2020, primaries: .bt2020, transfer: .pq, bitDepth: 10), hlg = ColorInfo(matrix: .bt2020, primaries: .bt2020, transfer: .hlg, bitDepth: 10)
+        let small = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, deep = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        // White on HDR video is 203 nits: 58% in PQ and 75% in HLG.
+        for (name, color, format, aspect, white) in [("SDR", sdr, small, 1.0, 1.0), ("DVD", sd, small, 2.0, 1.0), ("HDR", pq, deep, 1.0, 0.5807), ("HLG", hlg, deep, 1.0, 0.75)] {
+            let unit = color.bitDepth == 10 ? 4 : 1
+            let made = try makeFrame(color, format: format, width: 64, height: 32) { c, x, y in [40 + x * 2 + y, 100 + x, 150 - y][c] * unit }
+            let frame = VideoFrame(pixelBuffer: made.pixelBuffer, pts: 0, duration: 1, color: color, pixelAspect: aspect)
+            XCTAssertEqual(SubtitleBurner.geometry(frame).viewWidth, Int(64 * aspect), name)
+            // White at half strength on the left and full on the right: 16x8 of the frame's pixels, at (24, 16).
+            let pixels = (0..<16 * 8).flatMap { [UInt8](repeating: $0 % 16 < 8 ? 128 : 255, count: 4) }
+            let image = SubtitleImage(pixels: pixels, width: 16, height: 8, x: 24 * aspect, y: 16, displayWidth: 16 * aspect, displayHeight: 8)
+            let before = [codes(frame.pixelBuffer, 0, color.bitDepth), codes(frame.pixelBuffer, 1, color.bitDepth)]
+            let result = try XCTUnwrap(SubtitleBurner().burn(image, into: frame), name)
+            XCTAssertEqual(CVPixelBufferGetPixelFormatType(result), format, name)
+            XCTAssertEqual(codes(frame.pixelBuffer, 0, color.bitDepth), before[0], "\(name): the original changed")
+            for plane in 0..<2 {
+                let after = codes(result, plane, color.bitDepth), step = plane + 1, wanted = plane == 0 ? (16 + 219 * white) * Double(unit) : Double(128 * unit)
+                for y in 0..<32 / step { for x in 0..<64 / step { for c in 0..<step {
+                    let old = Double(before[plane][y][x * step + c]), new = Double(after[y][x * step + c])
+                    let covered = !(24..<40).contains(x * step) || !(16..<24).contains(y * step) ? 0 : x * step < 32 ? 128.0 / 255 : 1
+                    XCTAssertEqual(new, old * (1 - covered) + wanted * covered, accuracy: covered == 0 ? 0 : Double(unit), "\(name) plane \(plane) at \(x), \(y)")
+                } } }
+            }
+        }
+        // A red one, at an odd place that sticks out of the picture.
+        let frame = try makeFrame(sdr, format: small, width: 64, height: 32) { c, _, _ in c == 0 ? 60 : 128 }
+        let red = SubtitleImage(pixels: (0..<100).flatMap { _ in [UInt8(0), 0, 255, 255] }, width: 10, height: 10, x: 57, y: 25, displayWidth: 10, displayHeight: 10)
+        let result = try XCTUnwrap(SubtitleBurner().burn(red, into: frame))
+        XCTAssertEqual(codes(result, 0, 8)[28][60], 63, accuracy: 1) // 16 + 219 * 0.2126
+        XCTAssertEqual(codes(result, 1, 8)[14][60], 102, accuracy: 1)
+        XCTAssertEqual(codes(result, 1, 8)[14][61], 240, accuracy: 1)
+        XCTAssertEqual(codes(result, 0, 8)[24][60], 60)
+        XCTAssertEqual(codes(result, 0, 8)[28][56], 60)
+    }
+
+    private func codes(_ buffer: CVPixelBuffer, _ plane: Int, _ depth: Int) -> [[Int]] {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane)!, stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+        return (0..<CVPixelBufferGetHeightOfPlane(buffer, plane)).map { y in
+            (0..<CVPixelBufferGetWidthOfPlane(buffer, plane) * (plane + 1)).map { x in
+                depth > 8 ? Int(base.load(fromByteOffset: y * stride + x * 2, as: UInt16.self)) >> (16 - depth) : Int(base.load(fromByteOffset: y * stride + x, as: UInt8.self))
+            }
+        }
+    }
+
     func testAdjustments() throws {
         let color = ColorInfo(matrix: .bt709, primaries: .bt709, transfer: .sdr, bitDepth: 8)
         let codes = [100, 110, 150]
