@@ -50,7 +50,7 @@ enum Command: String, CaseIterable, Identifiable {
     case slower, faster, normalSpeed, previousChapter, nextChapter, previousFile, nextFile
     case volumeUp, volumeDown, mute, nextAudio, audioEarlier, audioLater
     case nextSubtitle, subtitleEarlier, subtitleLater, subtitleLarger, subtitleSmaller
-    case fullScreen, pictureInPicture, fill, resetZoom, adjustments, loadShader, removeShader, screenshot, statistics
+    case fullScreen, pictureInPicture, fill, crop, resetZoom, adjustments, loadShader, removeShader, screenshot, statistics
 
     enum Menu: String, CaseIterable { case playback = "Playback", audio = "Audio", subtitles = "Subtitles", video = "Video" }
     var id: String { rawValue }
@@ -86,7 +86,8 @@ enum Command: String, CaseIterable, Identifiable {
         case .fullScreen: (.video, "Full Screen", .init("f"))
         case .pictureInPicture: (.video, "Picture in Picture", .init("p"))
         case .fill: (.video, "Fill the Window", .init("v"))
-        case .resetZoom: (.video, "Reset Zoom", .init("0", .command))
+        case .crop: (.video, "Next Crop", .init("c"))
+        case .resetZoom: (.video, "Reset Zoom and Crop", .init("0", .command))
         case .adjustments: (.video, "Adjust Picture…", .init("e", .command))
         case .loadShader: (.video, "Load Shader…", .init("l", [.command, .shift]))
         case .removeShader: (.video, "Remove Shader", .init("l", [.command, .option]))

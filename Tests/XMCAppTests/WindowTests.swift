@@ -2,6 +2,7 @@ import AppKit
 import XCTest
 @testable import XMCApp
 @testable import XMCCore
+import XMCRender
 
 /// Drives the real window controller, muted and without touching the user's settings.
 @MainActor
@@ -22,7 +23,7 @@ final class WindowTests: XCTestCase {
 
     private func until(_ what: String, _ seconds: Double = 5, _ condition: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
-        while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        while !condition() && Date() < end { pump(0.01) }
         XCTAssertTrue(condition(), "never happened: \(what)")
     }
 
@@ -44,8 +45,12 @@ final class WindowTests: XCTestCase {
         until("faster") { p.speed == 1.25 }
         c.run(.fill)
         XCTAssertTrue(c.view.options.placement.fill)
+        c.run(.crop)
+        XCTAssertEqual(c.view.options.placement.crop, 16.0 / 9)
         c.run(.resetZoom)
-        XCTAssertFalse(c.view.options.placement.fill)
+        XCTAssertEqual(c.view.options.placement, Placement())
+        for _ in PlayerWindowController.crops { c.run(.crop) }
+        XCTAssertNil(c.view.options.placement.crop, "goes round")
     }
 
     func testSubtitleCommandAndControlsKeepClear() throws {
@@ -63,13 +68,43 @@ final class WindowTests: XCTestCase {
         until("controls return on pause") { !c.bar.isHidden }
     }
 
+    /// Needs two displays, and a session that is not locked.
+    func testMovingBetweenDisplaysKeepsPlaying() throws {
+        let screens = NSScreen.screens
+        try XCTSkipUnless(screens.count > 1, "only one display")
+        let c = try open("hevc10_eac3_60.mkv"), p = try XCTUnwrap(c.player), window = try XCTUnwrap(c.window)
+        defer { c.close() }
+        c.window?.level = .floating // the system draws nothing in a covered window
+        c.window?.orderFrontRegardless()
+        c.view.prefersDirect = false
+        pump(1) // the window gets its size once the file is open
+        for screen in [screens[1], screens[0], screens[1]] {
+            window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40))
+            until("on the other display") { window.screen == screen }
+            pump(0.8)
+            XCTAssertEqual(window.screen, screen, "stays there")
+            try XCTSkipUnless(window.occlusionState.contains(.visible), "the window is covered, so the system draws nothing")
+            let before = p.stats.presentations.count, dropped = p.stats.dropped, clock = p.currentTime
+            pump(1)
+            let shown = Array(p.stats.presentations.dropFirst(before))
+            print(String(format: "DISPLAY %d Hz: measured %.1f Hz, %d frames, %d dropped, scale %.0f", screen.maximumFramesPerSecond, 1 / p.stats.refresh, shown.count, p.stats.dropped - dropped, window.backingScaleFactor))
+            XCTAssertEqual(1 / p.stats.refresh, Double(screen.maximumFramesPerSecond), accuracy: Double(screen.maximumFramesPerSecond) * 0.05)
+            XCTAssertGreaterThan(shown.count, 45)
+            XCTAssertGreaterThan(p.currentTime, clock + 0.8)
+            XCTAssertEqual(c.view.options.displayBits, min(screen.depth.bitsPerSample, 10))
+        }
+        XCTAssertEqual(p.underrunFrames, 0)
+    }
+
     func testNothingIsDrawnWhilePausedOrHidden() throws {
         let c = try open("h264_aac_24.mp4"), p = try XCTUnwrap(c.player)
         defer { c.close() }
+        c.window?.level = .floating // the system draws nothing in a covered window
+        c.window?.orderFrontRegardless()
         c.view.prefersDirect = false
         func drawn(_ seconds: Double) -> Int {
             let before = p.stats.renderTimes.count
-            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+            pump(seconds)
             return p.stats.renderTimes.count - before
         }
         let count = drawn(1), visible = c.window?.occlusionState.contains(.visible) == true

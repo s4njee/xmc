@@ -25,10 +25,10 @@ final class DirectPathTests: XCTestCase {
 
     private func until(_ what: String, _ seconds: Double = 5, _ condition: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
-        while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        while !condition() && Date() < end { pump(0.01) }
         XCTAssertTrue(condition(), "never happened: \(what)")
     }
-    private func run(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    private func run(_ seconds: Double) { pump(seconds) }
 
     /// The buffer the system is showing, if the window is really on screen.
     private func displayed(_ c: PlayerWindowController) -> CVPixelBuffer? {
@@ -53,6 +53,8 @@ final class DirectPathTests: XCTestCase {
     func testSwitchingKeepsPictureAndPosition() throws {
         let c = try open("h264_aac_24.mp4", "--direct"), p = try XCTUnwrap(c.player)
         defer { c.close() }
+        c.window?.level = .floating // the system draws nothing in a covered window
+        c.window?.orderFrontRegardless()
         until("direct") { c.view.isDirect }
         run(0.5)
         for zoom in [1.5, 1, 1.5, 1] {

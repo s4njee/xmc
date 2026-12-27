@@ -76,6 +76,9 @@ public struct Placement: Equatable, Sendable {
     public var fill = false
     /// Extra magnification around the centre.
     public var zoom = 1.0
+    /// Show only the middle of the picture, in this shape (width / height). For films with black
+    /// bars in the picture itself. Nil shows everything.
+    public var crop: Double?
     public init() {}
 
     struct Layout: Equatable {
@@ -87,7 +90,9 @@ public struct Placement: Equatable, Sendable {
 
     func layout(pictureWidth: Double, pictureHeight: Double, viewWidth: Int, viewHeight: Int) -> Layout? {
         guard pictureWidth > 0, pictureHeight > 0, viewWidth > 0, viewHeight > 0 else { return nil }
-        let fits = (Double(viewWidth) / pictureWidth, Double(viewHeight) / pictureHeight)
+        let shape = pictureWidth / pictureHeight, wanted = crop.map { min(max($0, 0.1), 10) } ?? shape
+        let keptX = min(1, wanted / shape), keptY = min(1, shape / wanted)
+        let fits = (Double(viewWidth) / (pictureWidth * keptX), Double(viewHeight) / (pictureHeight * keptY))
         let scale = (fill ? max(fits.0, fits.1) : min(fits.0, fits.1)) * max(zoom, 0.1)
         func axis(_ picture: Double, _ view: Int) -> (at: Int, size: Int, crop: Double, part: Double) {
             let full = picture * scale
@@ -98,8 +103,9 @@ public struct Placement: Equatable, Sendable {
             let part = Double(view) / full
             return (0, view, (1 - part) / 2, part)
         }
-        let h = axis(pictureWidth, viewWidth), v = axis(pictureHeight, viewHeight)
+        let h = axis(pictureWidth * keptX, viewWidth), v = axis(pictureHeight * keptY, viewHeight)
         return Layout(x: h.at, y: v.at, width: h.size, height: v.size,
-                      cropX: h.crop, cropY: v.crop, cropWidth: h.part, cropHeight: v.part)
+                      cropX: (1 - keptX) / 2 + keptX * h.crop, cropY: (1 - keptY) / 2 + keptY * v.crop,
+                      cropWidth: keptX * h.part, cropHeight: keptY * v.part)
     }
 }

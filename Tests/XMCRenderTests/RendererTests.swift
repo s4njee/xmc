@@ -171,6 +171,48 @@ final class RendererTests: XCTestCase {
         for x in [1, 8, 14] { XCTAssertEqual(pixel(x, 1).x, 1023 * 110 / 219, accuracy: 12, "only the middle is visible") }
     }
 
+    /// A film with black bars in the picture: cropping removes them, turned video included.
+    func testCropRemovesBarsInThePicture() throws {
+        var placement = Placement()
+        placement.crop = 2
+        let wide = try XCTUnwrap(placement.layout(pictureWidth: 1600, pictureHeight: 1000, viewWidth: 800, viewHeight: 400))
+        XCTAssertEqual([wide.x, wide.y, wide.width, wide.height], [0, 0, 800, 400])
+        XCTAssertEqual([wide.cropX, wide.cropWidth], [0, 1])
+        XCTAssertEqual(wide.cropY, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(wide.cropHeight, 0.8, accuracy: 1e-9)
+        placement.crop = 1 // narrower than the picture: the sides go
+        let narrow = try XCTUnwrap(placement.layout(pictureWidth: 1600, pictureHeight: 1000, viewWidth: 800, viewHeight: 400))
+        XCTAssertEqual(narrow.width, 400)
+        XCTAssertEqual(narrow.cropWidth, 0.625, accuracy: 1e-9)
+        placement.zoom = 2
+        let zoomed = try XCTUnwrap(placement.layout(pictureWidth: 1600, pictureHeight: 1000, viewWidth: 800, viewHeight: 400))
+        XCTAssertEqual(zoomed.cropX + zoomed.cropWidth / 2, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(zoomed.cropHeight, 0.5, accuracy: 1e-9)
+
+        let frame = try makeFrame(ColorInfo(), format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, width: 32, height: 32) { plane, _, y in
+            plane > 0 ? 128 : y < 8 || y >= 24 ? 16 : 126 // black bars, grey middle
+        }
+        var options = RenderOptions()
+        options.placement.crop = 2
+        let pixel = try render(frame, width: 32, height: 16, options: options)
+        for y in [1, 8, 14] { XCTAssertEqual(pixel(16, y).x, 1023 * 110 / 219, accuracy: 12, "row \(y) shows the middle") }
+    }
+
+    func testRefreshEstimateFollowsTheDisplay() throws {
+        var estimate = RefreshEstimate(), time = 100.0
+        func run(_ hz: Double, _ callbacks: Int, skipping every: Int = .max) -> Double? {
+            var last: Double?
+            for i in 1...callbacks { time += (i % every == 0 ? 2 : 1) / hz; last = estimate.add(time) }
+            return last.map { 1 / $0 }
+        }
+        XCTAssertNil(run(165, 5), "too early to tell")
+        XCTAssertEqual(try XCTUnwrap(run(165, 20)), 165, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(run(60, 32)), 60, accuracy: 0.1, "a slower display, within half a second")
+        XCTAssertEqual(try XCTUnwrap(run(60, 60, skipping: 2)), 60, accuracy: 0.1, "every second callback late")
+        time += 30 // paused
+        XCTAssertEqual(try XCTUnwrap(run(120, 40)), 120, accuracy: 0.1)
+    }
+
     /// Contrast of a fine stripe pattern after halving its size, relative to the original.
     private func stripeContrast(cyclesPerPixel f: Double, vertical: Bool, filter: ScalingFilter) throws -> Double {
         let frame = try makeFrame(ColorInfo(fullRange: true), format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, width: 256, height: 256) { plane, x, y in

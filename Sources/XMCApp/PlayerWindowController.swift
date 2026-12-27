@@ -254,6 +254,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         size = NSSize(width: max(400, size.width * shrink), height: max(225, size.height * shrink))
         window.setContentSize(size)
         window.center()
+        if let index = arguments.screen, NSScreen.screens.indices.contains(index) {
+            let area = NSScreen.screens[index].visibleFrame
+            window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
+        }
     }
 
     private func changed(to state: Player.State) {
@@ -469,6 +473,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         case .subtitleSmaller: Settings.subtitleScale = max(Settings.subtitleScale - 0.1, 0.5)
         case .pictureInPicture: togglePiP()
         case .fill: view.options.placement.fill.toggle()
+        case .crop:
+            let now = Self.crops.firstIndex { $0.shape == view.options.placement.crop } ?? 0
+            let next = Self.crops[(now + 1) % Self.crops.count]
+            view.options.placement.crop = next.shape
+            show(next.shape == nil ? "No crop" : "Crop to \(next.name)")
         case .resetZoom: view.options.placement = Placement()
         case .adjustments: showAdjustments()
         case .loadShader: chooseShader()
@@ -622,6 +631,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         item.state = on ? .on : .off
         menu.addItem(item)
     }
+
+    /// Picture shapes that films are commonly made in.
+    static let crops: [(name: String, shape: Double?)] = [
+        ("none", nil), ("16:9", 16.0 / 9), ("1.85:1", 1.85), ("2:1", 2), ("2.35:1", 2.35), ("2.39:1", 2.39), ("4:3", 4.0 / 3),
+    ]
 
     @objc private func performAction(_ sender: NSMenuItem) { (sender.representedObject as? Action)?.body(self) }
 
