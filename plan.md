@@ -68,12 +68,12 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 |---|---|
 | E0.1 to E0.4, E0.6 | Done. A Swift package plus `scripts/build-app.sh`, not an Xcode project. dav1d and libass come from Homebrew and need macOS 26, so a macOS 14 release needs them built from source |
 | E0.5 CI | Runs the tests that need no display or sound device. Open: blocking merges, a repository setting |
-| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film at 4x speed grew memory by 3 MB. In the first of two runs one picture came 1.2 s late, on a heavily loaded Mac; in the second none of 155,950 was over 0.1 s late. Open: 2 hours at normal speed; CPU use against QuickTime |
+| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film (640×360, volume at zero, pictures taken on time but not drawn) at normal speed grew memory by 3 MB, and none of its 172,560 pictures was more than 31 ms late. At 4x speed memory also grew by 3 MB. In the first of two such runs one picture came 1.2 s late, on a heavily loaded Mac; in the second none of 155,950 was over 0.1 s late. Open: CPU use against QuickTime |
 | E1.6 | Decided: keep our own clock |
 | E1.7 to E1.11 | Done and tested |
 | E2.1 to E2.10 | Done; colours, scaling and dithering tested against reference values. Moving between a 165 Hz and a 60 Hz display is tested, and that decoded pictures share their memory with the GPU. Ten minutes of 24 fps on the 165 Hz display: no frame dropped, but on this busy Mac about one in five changed a refresh (6 ms) early or late, although the planned times were even. On the 60 Hz display 0.1% were uneven. Open: the 165 Hz run on an idle Mac |
 | E3.1 to E3.7 | Done; tone mapping, HLG and Dolby Vision profile 5 tested by calculation, profile 8.1 on a real film. Open: every check on an HDR display, and a real profile 5 file |
-| E4.1, E4.2, E4.5, E4.7 | Done and tested, without an underrun in a 2-hour film at 4x speed. Open: the same at normal speed |
+| E4.1, E4.2, E4.5, E4.7 | Done and tested, without an underrun in a 2-hour film, at normal speed and at 4x |
 | E4.3, E4.4 | Tested with a simulated device change. Open: real headphones and AirPods |
 | E4.6 | 5.1 and 7.1 output tested offline. Open: a real receiver. Bitstream passthrough is not written |
 | E5.1 to E5.3, E5.6 | Done and tested. Rotated and Dolby Vision profile 5 video always uses the Metal path |
