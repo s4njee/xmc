@@ -12,7 +12,7 @@
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-black)
 ![Swift 5.9](https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white)
 ![Renderer: Metal](https://img.shields.io/badge/renderer-Metal-8A8A8F)
-![FFmpeg 9 (LGPL)](https://img.shields.io/badge/FFmpeg-9%20(LGPL)-007808?logo=ffmpeg&logoColor=white)
+![FFmpeg 9 LGPL](https://img.shields.io/badge/FFmpeg-9%20LGPL-007808?logo=ffmpeg&logoColor=white)
 
 [How it differs](#how-it-differs-from-iina-and-vlc) · [Features](#features) · [Build](#build) · [Shortcuts](#shortcuts) · [Roadmap](plan.md)
 
