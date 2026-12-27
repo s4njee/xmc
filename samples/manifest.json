@@ -1,0 +1,10 @@
+[
+  {"file": "h264_aac_24.mp4",      "width": 1920, "height": 1080, "fps": 24, "frames": 240, "audio": true,  "sync": true, "bitDepth": 8},
+  {"file": "hevc10_eac3_60.mkv",   "width": 3840, "height": 2160, "fps": 60, "frames": 600, "audio": true,  "sync": true, "bitDepth": 10},
+  {"file": "prores422_pcm_25.mov", "width": 1920, "height": 1080, "fps": 25, "frames": 250, "audio": true,  "sync": true, "bitDepth": 10},
+  {"file": "vp9_opus_odd_30.webm", "width": 853,  "height": 479,  "fps": 30, "frames": 300, "audio": true,  "sync": true, "bitDepth": 8},
+  {"file": "av1_flac51_24.mkv",    "width": 1280, "height": 720,  "fps": 24, "frames": 240, "audio": true,  "sync": true, "bitDepth": 10},
+  {"file": "h264_silent_50.mp4",   "width": 1280, "height": 720,  "fps": 50, "frames": 500, "audio": false, "sync": true, "bitDepth": 8},
+  {"file": "short_audio.mp4",      "width": 1280, "height": 720,  "fps": 30, "frames": 300, "audio": true,  "sync": true, "bitDepth": 8},
+  {"file": "late_audio.mkv",       "width": 1280, "height": 720,  "fps": 30, "frames": 300, "audio": true,  "sync": true, "bitDepth": 8}
+]

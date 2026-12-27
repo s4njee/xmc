@@ -1,0 +1,9 @@
+.build/
+build/
+Vendor/
+samples/media/
+samples/hls/
+__pycache__/
+*.dSYM/
+.DS_Store
+.swiftpm/

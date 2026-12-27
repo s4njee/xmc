@@ -1,0 +1,33 @@
+import Foundation
+
+/// xmc [--mute] [--software] [--direct | --metal] [--stats] [--exit-after SECONDS] [--stats-json PATH] [--snapshot PATH] [FILE...]
+struct LaunchArguments {
+    var files: [URL] = []
+    var mute = false
+    var showStats = false
+    var softwareDecoding = false
+    /// Overrides the energy setting.
+    var energy: EnergySaving?
+    var exitAfter: Double?
+    var statsJSON: URL?
+    var snapshot: URL?
+
+    init(_ arguments: [String]) {
+        var rest = arguments.dropFirst()
+        while let argument = rest.popFirst() {
+            switch argument {
+            case "--mute": mute = true
+            case "--stats": showStats = true
+            case "--software": softwareDecoding = true
+            case "--direct": energy = .always
+            case "--metal": energy = .never
+            case "--exit-after": exitAfter = rest.popFirst().flatMap(Double.init)
+            case "--stats-json": statsJSON = rest.popFirst().map { URL(fileURLWithPath: $0) }
+            case "--snapshot": snapshot = rest.popFirst().map { URL(fileURLWithPath: $0) }
+            case let option where option.hasPrefix("-"): _ = rest.popFirst() // AppKit's "-Key value" defaults
+            default: files.append(
+                argument.hasPrefix("http://") || argument.hasPrefix("https://") ? URL(string: argument) ?? URL(fileURLWithPath: argument) : URL(fileURLWithPath: argument))
+            }
+        }
+    }
+}

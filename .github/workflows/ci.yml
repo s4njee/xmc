@@ -1,0 +1,19 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ffmpeg libass
+      - run: ./scripts/make-samples.sh
+      - run: swift build --build-tests
+      # Playback, window and network tests need a display, a sound device and steady timing,
+      # which hosted machines lack. Run the whole suite on a Mac before a release.
+      - run: swift test --skip-build --filter 'AppLogicTests|ClockAndQueueTests|SubtitleTests|MediaTests|XMCRenderTests'
