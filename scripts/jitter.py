@@ -9,7 +9,7 @@ counts, late = collections.Counter(), []
 for i in range(1, len(host)):
     counts[round((host[i] - host[i - 1]) / refresh)] += 1
     late.append(abs((host[i] - host[i - 1]) - (pts[i] - pts[i - 1])) * 1000)
-print(f'{r["file"]}: {len(host)} frames at {1 / refresh:.1f} Hz, judder {r["judderPercent"]:.1f}%, dropped {r["dropped"]}')
+print(f'{r["file"]}: {len(host)} frames at {1 / refresh:.1f} Hz, judder {r["judderPercent"]:.1f}% (planned {r["plannedJudderPercent"]:.1f}%), late p50/p95 {r["lateMs"]["p50"]:.1f}/{r["lateMs"]["p95"]:.1f} ms, dropped {r["dropped"]}')
 most = max(counts.values())
 for n in sorted(counts): print(f"{n:4} refreshes {n * refresh * 1000:7.1f} ms {counts[n]:6}  {'#' * max(1, round(50 * counts[n] / most))}")
 late.sort()

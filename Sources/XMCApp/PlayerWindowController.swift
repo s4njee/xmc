@@ -742,7 +742,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             "windowVisible": window?.occlusionState.contains(.visible) ?? false,
             "clock": { let t = player.clock.time(); return t.isFinite ? t : -1 }() as Double,
             "presented": shown.count,
-            "presentations": ["pts": shown.map(\.pts), "host": shown.map(\.host)],
+            "presentations": ["pts": shown.map(\.pts), "host": shown.map(\.host), "target": shown.map(\.target)],
             "hardware": player.stats.isHardware,
             "cpuSeconds": seconds(own.ru_utime) + seconds(own.ru_stime),
             "cpuEnergyJoules": Double(usage.ri_energy_nj) / 1e9, // ours only: no GPU, media engine or window server
@@ -752,6 +752,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             "dropped": player.stats.dropped,
             "hidden": player.frames.staleCount,
             "judderPercent": player.stats.judder * 100,
+            "plannedJudderPercent": player.stats.plannedJudder * 100,
+            "lateMs": summary(shown.map { $0.host - $0.target }),
             "refreshHz": 1 / player.stats.refresh,
             "underrunFrames": player.underrunFrames,
             "avErrorMs": summary(shown.map(\.error)),

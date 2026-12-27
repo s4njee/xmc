@@ -8,10 +8,13 @@ public final class PlaybackStats: @unchecked Sendable {
         public let host: Double
         /// Presented time minus due time, seconds. Positive means late.
         public let error: Double
+        /// Host time of the refresh the frame was meant for.
+        public let target: Double
 
-        public init(pts: Double, host: Double, error: Double) {
+        public init(pts: Double, host: Double, error: Double, target: Double) {
             self.pts = pts
             self.host = host
+            self.target = target
             self.error = error
         }
     }
@@ -47,12 +50,17 @@ public final class PlaybackStats: @unchecked Sendable {
 
     /// Share of frames shown for a number of refreshes that perfect pacing would never use.
     /// 24 fps at 165 Hz needs 6.875 refreshes a frame, so 6 and 7 are right and 5 or 8 is judder.
-    public var judder: Double {
+    public var judder: Double { unevenness(\.host) }
+    /// The same for the refreshes that frames were meant for. What `judder` has on top of this
+    /// comes from frames that reached the screen later than asked.
+    public var plannedJudder: Double { unevenness(\.target) }
+
+    private func unevenness(_ time: KeyPath<Presentation, Double>) -> Double {
         let (shown, refresh): ([Presentation], Double) = lock.withLock { (self.shown, self.refreshInterval) }
         guard shown.count > 2 else { return 0 }
         var bad = 0
         for (next, this) in zip(shown.dropFirst(), shown) {
-            let ideal = (next.pts - this.pts) / refresh, actual = ((next.host - this.host) / refresh).rounded()
+            let ideal = (next.pts - this.pts) / refresh, actual = ((next[keyPath: time] - this[keyPath: time]) / refresh).rounded()
             if actual < (ideal - 0.02).rounded(.down) || actual > (ideal + 0.02).rounded(.up) { bad += 1 }
         }
         return Double(bad) / Double(shown.count - 1)

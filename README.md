@@ -79,7 +79,7 @@ A dash means that we did not check it. Sources: [IINA's README](https://github.c
 
 - **Formats:** what FFmpeg reads, including MKV, MP4, WebM, MPEG-TS, AVI, H.264, HEVC, VP9, AV1 and
   ProRes. VideoToolbox decodes in hardware, with automatic fallback to software.
-- **Picture:** Lanczos, bicubic or bilinear scaling, dithering, deinterlacing, rotation, zoom,
+- **Picture:** Lanczos, bicubic or bilinear scaling, dithering, deinterlacing, rotation, zoom, crop,
   picture adjustments remembered per file, and [your own Metal shaders](shaders/sharpen.metal).
 - **HDR:** HDR10, HLG, and Dolby Vision profile 5. Profile 8 plays its HDR10 base layer.
 - **Sound:** up to 7.1, 0.25× to 4× speed with natural pitch, track switching, delay.
@@ -139,6 +139,7 @@ All of them can be changed in Settings.
 | ⇞ ⇟ | Previous or next chapter | `g` `h` | Subtitles earlier or later |
 | ⌘← ⌘→ | Previous or next file | `j` `k` | Audio earlier or later |
 | ↑ ↓ `m` | Volume, mute | ⇧⌘S | Screenshot |
+| `c` | Next crop shape | ⌘0 | Reset zoom and crop |
 
 On a trackpad, swipe sideways to seek, up and down for the volume, and pinch to zoom.
 

@@ -229,6 +229,10 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(run(60, 60, skipping: 2)), 60, accuracy: 0.1, "every second callback late")
         time += 30 // paused
         XCTAssertEqual(try XCTUnwrap(run(120, 40)), 120, accuracy: 0.1)
+        estimate = RefreshEstimate(shortest: 1.0 / 60)
+        XCTAssertEqual(try XCTUnwrap(run(165, 40)), 60, accuracy: 0.1, "called at another display's rate")
+        XCTAssertEqual(try XCTUnwrap(run(59.94, 40)), 59.94, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(run(48, 40)), 48, accuracy: 0.1, "variable refresh rates go lower")
     }
 
     /// Contrast of a fine stripe pattern after halving its size, relative to the original.

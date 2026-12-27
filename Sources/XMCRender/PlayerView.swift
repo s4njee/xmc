@@ -144,6 +144,7 @@ public final class PlayerView: NSView {
         screenObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.screenChanged() }
         }
+        screenChanged()
         // Headroom follows brightness, battery state and other apps, and has no notification of its own.
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateHeadroom() } }
         timer.tolerance = 0.1
@@ -154,7 +155,7 @@ public final class PlayerView: NSView {
     /// Displays differ in refresh rate, colour depth and brightness, even at the same scale.
     private func screenChanged() {
         updateDrawableSize()
-        if let rate = window?.screen?.maximumFramesPerSecond, rate > 0 { driver.setRefresh(1 / Double(rate)) }
+        if let rate = window?.screen?.maximumFramesPerSecond, rate > 0 { driver.moved(toRefresh: 1 / Double(rate)) }
         options.headroom = max(1, window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
     }
 
@@ -187,8 +188,14 @@ private final class Flag: @unchecked Sendable {
 
 /// The time between display refreshes, from the times that callbacks aim for.
 struct RefreshEstimate {
+    /// The display cannot go faster than this. With several video windows, macOS sometimes calls
+    /// one on a slow display at the rate of a faster display, while its frames still change only
+    /// as often as its own display can.
+    var shortest = 0.0
     private var last = 0.0
     private var gaps: [Double] = []
+
+    init(shortest: Double = 0) { self.shortest = shortest }
 
     /// Nil until there is enough to go by.
     mutating func add(_ target: Double) -> Double? {
@@ -202,7 +209,10 @@ struct RefreshEstimate {
 
     /// Skipped callbacks show up as multiples, so a short gap is the truth. The third shortest,
     /// because one or two can be off. A changed rate shows once the window has moved past it.
-    private var value: Double { gaps.sorted()[2] }
+    private var value: Double {
+        let gap = gaps.sorted()[2]
+        return gap < shortest * 0.9 ? shortest : gap // displays round their rate, so only for real differences
+    }
 }
 
 /// Runs the display link on its own thread. All state below `thread` belongs to that thread.
@@ -287,8 +297,15 @@ private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchec
         }
     }
     func setOptions(_ new: RenderOptions) { perform { [self] in options = new; needsRedraw = true; link?.isPaused = false } }
-    /// A first guess for a new display; callbacks refine it.
-    func setRefresh(_ seconds: Double) { perform { [self] in refresh = seconds; estimate = RefreshEstimate(); needsRedraw = true; link?.isPaused = false } }
+    /// The window is on another display, whose shortest refresh is `seconds`.
+    func moved(toRefresh seconds: Double) {
+        perform { [self] in
+            refresh = seconds
+            estimate = RefreshEstimate(shortest: seconds)
+            needsRedraw = true
+            link?.isPaused = false
+        }
+    }
     func setBottomInset(_ new: Int) { perform { [self] in bottomInset = new; needsRedraw = true; link?.isPaused = false } }
     func setPlayer(_ new: Player?) {
         perform { [self] in
@@ -356,7 +373,7 @@ private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchec
             drawable.addPresentedHandler { shown in
                 guard shown.presentedTime > 0 else { return }
                 stats.addPresentation(.init(pts: due.pts, host: shown.presentedTime,
-                                            error: clock.time(atHost: shown.presentedTime) - due.pts))
+                                            error: clock.time(atHost: shown.presentedTime) - due.pts, target: target))
             }
             commands.addCompletedHandler { stats.addRender($0.gpuEndTime - $0.gpuStartTime) }
         }

@@ -71,21 +71,21 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 | E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film at 4x speed grew memory by 3 MB. Its worst picture came 1.2 s late, cause unknown: a second run of 4 minutes had none over 40 ms. Open: 2 hours at normal speed, looking for that delay; CPU use against QuickTime |
 | E1.6 | Decided: keep our own clock |
 | E1.7 to E1.11 | Done and tested |
-| E2.1 to E2.10 | Done; colours, scaling and dithering tested against reference values. Open: moving between displays, 120 Hz, a 10-minute pacing run, a user interface for crop, an Instruments check for copies |
+| E2.1 to E2.10 | Done; colours, scaling and dithering tested against reference values. Moving between a 165 Hz and a 60 Hz display is tested, and that decoded pictures share their memory with the GPU. Ten minutes of 24 fps on the 165 Hz display: no frame dropped, but on this busy Mac about one in five changed a refresh (6 ms) early or late, although the planned times were even. Open: the same on an idle Mac |
 | E3.1 to E3.7 | Done; tone mapping, HLG and Dolby Vision profile 5 tested by calculation, profile 8.1 on a real film. Open: every check on an HDR display, and a real profile 5 file |
 | E4.1, E4.2, E4.5, E4.7 | Done and tested, without an underrun in a 2-hour film at 4x speed. Open: the same at normal speed |
 | E4.3, E4.4 | Tested with a simulated device change. Open: real headphones and AirPods |
 | E4.6 | 5.1 and 7.1 output tested offline. Open: a real receiver. Bitstream passthrough is not written |
 | E5.1 to E5.3, E5.6 | Done and tested. Rotated and Dolby Vision profile 5 video always uses the Metal path |
 | E5.4, E5.5 | `scripts/energy.sh` is written, never run: it needs an administrator password and an idle Mac |
-| E6.1 to E6.4, E6.6, E6.7 | Done and tested. A subtitle that began before the keyframe a seek lands on appears only from the next one |
+| E6.1 to E6.4, E6.6, E6.7 | Done and tested. After a seek, subtitles from the 10 seconds before are read again; not for network files or broadcast recordings |
 | E6.5 | Other scripts work. Emoji show boxes: libass cannot draw Apple's colour font |
 | E7.1 to E7.3, E7.5, E7.8 to E7.12 | Done; the logic, commands and controls are tested |
 | E7.4, E7.7 | Written. Open: a notched display, real media keys and AirPods |
 | E7.6 | Done and tested. Subtitles do not appear in the Picture in Picture window |
 | E7.13 | Not checked: needs an AirPlay device |
 | E8.1 to E8.4 | Done and tested: HTTP, HLS, dropped connections, files still being written, 8K, and a 120 GB file |
-| E8.5 | `XMCFuzz` found no crash in about 18,000 damaged files. Open: running it every night |
+| E8.5 | `XMCFuzz` found no crash in about 18,000 damaged files. `.github/workflows/fuzz.yml` runs it for 30 minutes every night once it is on `main`. Open: a first night |
 | E8.6 | Decided: go, before 1.0. A prototype works; the move itself is not done |
 | E9.1 | Done: Apple's frame processors are not worth it now |
 | E9.2, E9.3 | Not built, because of E9.1 |
