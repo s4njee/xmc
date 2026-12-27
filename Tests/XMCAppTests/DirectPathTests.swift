@@ -61,6 +61,7 @@ final class DirectPathTests: XCTestCase {
             XCTAssertEqual(c.view.isDirect, zoom == 1)
             XCTAssertGreaterThanOrEqual(try XCTUnwrap(c.view.currentFrame, "no picture right after switching").pts, before)
             run(0.4)
+            try XCTSkipUnless(c.window?.occlusionState.contains(.visible) == true, "the window is covered, so the system draws nothing")
             XCTAssertEqual(p.currentTime - clock, Date().timeIntervalSince(host), accuracy: 0.06, "the clock must not notice")
             XCTAssertEqual(try XCTUnwrap(c.view.currentFrame).pts, p.currentTime, accuracy: 0.12)
         }

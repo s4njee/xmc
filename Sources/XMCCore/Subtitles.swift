@@ -464,10 +464,14 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// All parts of a bitmap subtitle in one premultiplied BGRA picture.
     private static func compose(_ subtitle: AVSubtitle) -> (pixels: [UInt8], x: Int, y: Int, width: Int, height: Int)? {
-        let rects = (0..<Int(subtitle.num_rects)).compactMap { subtitle.rects[$0]?.pointee }
-            .filter { $0.type == SUBTITLE_BITMAP && $0.w > 0 && $0.h > 0 && $0.data.0 != nil && $0.data.1 != nil }
+        var rects: [AVSubtitleRect] = []
+        for i in 0..<Int(subtitle.num_rects) {
+            guard let r = subtitle.rects[i]?.pointee, r.type == SUBTITLE_BITMAP, r.w > 0, r.h > 0 else { continue }
+            if r.data.0 != nil, r.data.1 != nil { rects.append(r) }
+        }
         guard let left = rects.map({ Int($0.x) }).min(), let top = rects.map({ Int($0.y) }).min() else { return nil }
-        let width = rects.map { Int($0.x + $0.w) }.max()! - left, height = rects.map { Int($0.y + $0.h) }.max()! - top
+        let right: Int = rects.map { Int($0.x + $0.w) }.max()!, bottom: Int = rects.map { Int($0.y + $0.h) }.max()!
+        let width: Int = right - left, height: Int = bottom - top
         guard width <= 8192, height <= 8192 else { return nil }
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         for r in rects {
@@ -480,7 +484,8 @@ public final class SubtitleStore: @unchecked Sendable {
             }
             for row in 0..<Int(r.h) {
                 let source = r.data.0! + row * Int(r.linesize.0)
-                var at = ((Int(r.y) - top + row) * width + Int(r.x) - left) * 4
+                let line: Int = Int(r.y) - top + row, start: Int = Int(r.x) - left
+                var at: Int = (line * width + start) * 4
                 for column in 0..<Int(r.w) {
                     let p = premultiplied[Int(source[column])]
                     (pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]) = p

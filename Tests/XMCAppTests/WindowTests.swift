@@ -72,7 +72,9 @@ final class WindowTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(seconds))
             return p.stats.renderTimes.count - before
         }
-        XCTAssertGreaterThan(drawn(1), 10)
+        let count = drawn(1), visible = c.window?.occlusionState.contains(.visible) == true
+        try XCTSkipUnless(visible, "the window is covered, so the system draws nothing")
+        XCTAssertGreaterThan(count, 10)
         c.run(.playPause)
         until("paused") { p.currentState == .paused }
         _ = drawn(0.5)
