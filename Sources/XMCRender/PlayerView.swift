@@ -313,9 +313,9 @@ private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchec
             headroom = abs(gap) < 0.01 ? options.headroom : headroom + gap * 0.1
             if gap != 0 { needsRedraw = true }
         }
-        var options = options
-        options.headroom = headroom
-        guard let commands = renderer.encode(current, subtitle: current == nil ? nil : subtitle, into: drawable.texture, options: options) else { return }
+        var now = options
+        now.headroom = headroom
+        guard let commands = renderer.encode(current, subtitle: current == nil ? nil : subtitle, into: drawable.texture, options: now) else { return }
         if let due, let player {
             let stats = player.stats, clock = player.clock
             drawable.addPresentedHandler { shown in
