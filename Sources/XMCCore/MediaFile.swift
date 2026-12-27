@@ -81,6 +81,8 @@ struct MediaSource {
 
 /// An open container: reads packets for the chosen video and audio streams.
 final class MediaFile: @unchecked Sendable {
+    /// Seconds between attempts to reach a server that has gone. FFmpeg gives up after about six times that.
+    static var longestRetryDelay = 8
     private(set) var context: UnsafeMutablePointer<AVFormatContext>
     let info: MediaInfo
     let videoStream: UnsafeMutablePointer<AVStream>?
@@ -90,7 +92,6 @@ final class MediaFile: @unchecked Sendable {
     /// Subtracted from every timestamp so that playback starts at zero.
     let startTime: Double
     /// Set when reading stopped because of an error instead of a clean end of file.
-    private(set) var readError: MediaError?
 
     private let openedSize: UInt64
     private let interrupt: Interrupt
@@ -112,7 +113,7 @@ final class MediaFile: @unchecked Sendable {
         defer { av_dict_free(&options) }
         if !url.isFileURL {
             for (key, value) in ["reconnect": "1", "reconnect_on_network_error": "1", "reconnect_streamed": "1",
-                                 "reconnect_delay_max": "8", "rw_timeout": "15000000", "user_agent": "xmc",
+                                 "reconnect_delay_max": String(Self.longestRetryDelay), "rw_timeout": "15000000", "user_agent": "xmc",
                                  "protocol_whitelist": "http,https,tcp,tls,crypto,data,httpproxy"] {
                 av_dict_set(&options, key, value, 0)
             }
@@ -137,6 +138,19 @@ final class MediaFile: @unchecked Sendable {
         guard ret >= 0, let opened = ctx else {
             avio_closep(&input)
             throw MediaError("Could not open \(url.lastPathComponent)", code: ret)
+        }
+        // With the index at the end, playing means going back, and FFmpeg would read rubbish instead.
+        if let pb = opened.pointee.pb, pb.pointee.seekable == 0 {
+            let here = avio_seek(pb, 0, SEEK_CUR)
+            let isBehind = (0..<Int(opened.pointee.nb_streams)).contains { index in
+                guard let first = avformat_index_get_entry(opened.pointee.streams[index], 0) else { return false }
+                return first.pointee.pos + 1_000_000 < here
+            }
+            if isBehind {
+                avformat_close_input(&ctx)
+                avio_closep(&input)
+                throw MediaError("This file needs a server that allows jumping within it, and this one does not")
+            }
         }
         let probed = avformat_find_stream_info(opened, nil)
         guard probed >= 0 else {
@@ -229,11 +243,21 @@ final class MediaFile: @unchecked Sendable {
     }
 
     /// Demux loop: runs until the buffer is aborted, sleeping at the end of the file.
+    /// Why a stream ends here, if not because it is over. Many formats report a lost connection
+    /// as the end of the file.
+    private func networkProblem(_ code: Int32, _ hasRead: Bool) -> String? {
+        let connection = context.pointee.pb?.pointee.error ?? 0
+        if let error = [code, connection].first(where: { $0 < 0 && $0 != XMC_EOF && $0 != XMC_EAGAIN }) {
+            return MediaError("The connection was lost", code: error).message
+        }
+        return hasRead ? nil : "The server sent no sound or pictures"
+    }
+
     func readAll(into buffer: PacketBuffer) {
         var restart = Restart(generation: -1)
         var failures = 0
         var timestamps = TimestampRepair(context)
-        var size = openedSize, quietSince = Date()
+        var size = openedSize, quietSince = Date(), hasRead = false
         while true {
             switch buffer.next(after: restart.generation) {
             case .aborted: return
@@ -265,11 +289,11 @@ final class MediaFile: @unchecked Sendable {
                         continue
                     }
                 }
-                if ret != XMC_EOF { readError = MediaError("Read failed", code: ret) }
-                buffer.finish(generation: restart.generation)
+                buffer.finish(generation: restart.generation, problem: url.isFileURL ? nil : networkProblem(ret, hasRead))
                 continue
             }
             failures = 0
+            hasRead = true
             timestamps.apply(to: p, main: videoStream?.pointee.index ?? restart.audioStream)
             let index = p.pointee.stream_index
             if index == videoStream?.pointee.index {

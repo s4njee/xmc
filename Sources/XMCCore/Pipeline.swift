@@ -24,6 +24,8 @@ struct PipelineStatus: Codable, Equatable {
     var generation = -1
     /// Everything up to the end of the file has been read.
     var hasEnded = false
+    /// It ended for this reason, and not because it is over.
+    var problem: String?
     /// How much is read but not decoded: the least of the active tracks.
     var secondsQueued = 0.0
     var videoPackets = 0, audioPackets = 0, bytes = 0

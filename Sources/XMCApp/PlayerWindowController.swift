@@ -180,12 +180,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         if let url = playlist.current { play(url) }
     }
 
+    private var isolation: IsolatedDecoding? { arguments.inProcess ? nil : .bundled }
+
     private func play(_ url: URL) {
         closePlayer()
         playlist.move(to: url)
         var options = Player.Options()
         options.volume = arguments.mute || Settings.muted ? 0 : Float(Settings.volume)
         options.hardwareDecoding = !arguments.softwareDecoding && Settings.hardwareDecoding
+        options.isolation = isolation
         options.audioLanguages = Settings.audioLanguages
         options.subtitleLanguages = Settings.subtitleLanguages
         if keepsRecords, Settings.resume, let position = ResumeStore().position(for: url) {
@@ -244,7 +247,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private func opened(_ url: URL, _ info: MediaInfo) {
         self.info = info
         bar.scrubber.chapters = info.chapters
-        if info.video != nil, url.isFileURL { grabber = FrameGrabber(url: url) }
+        if info.video != nil, url.isFileURL { grabber = FrameGrabber(url: url, isolation: isolation) }
         showControls()
         guard let window, let video = info.video, !window.styleMask.contains(.fullScreen),
               let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
@@ -730,13 +733,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
                     "p50": at(0.5), "p95": at(0.95), "max": sorted[sorted.count - 1]]
         }
         let shown = player.stats.presentations
-        var usage = rusage_info_v6()
-        _ = withUnsafeMutablePointer(to: &usage) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0) }
-        }
-        var own = rusage()
-        getrusage(RUSAGE_SELF, &own)
-        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
+        // Ours and the decoder's, without the GPU, the media engine and the window server.
+        let decoder = player.decoderProcess
+        let usage = [getpid(), decoder ?? 0].filter { $0 > 0 }.map(Self.usage)
         let report: [String: Any] = [
             "file": player.url.lastPathComponent,
             "state": "\(player.currentState)",
@@ -745,8 +744,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             "presented": shown.count,
             "presentations": ["pts": shown.map(\.pts), "host": shown.map(\.host), "target": shown.map(\.target)],
             "hardware": player.stats.isHardware,
-            "cpuSeconds": seconds(own.ru_utime) + seconds(own.ru_stime),
-            "cpuEnergyJoules": Double(usage.ri_energy_nj) / 1e9, // ours only: no GPU, media engine or window server
+            "cpuSeconds": usage.map(\.seconds).reduce(0, +),
+            "cpuEnergyJoules": usage.map(\.joules).reduce(0, +),
+            "cpuInstructions": usage.map(\.instructions).reduce(0, +),
+            "decoderProcess": Int(decoder ?? 0),
             "direct": view.isDirect,
             "directFrames": view.directStatistics.frames,
             "directClockErrorMs": view.directStatistics.worstClockError * 1000,
@@ -763,5 +764,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             "gpuMs": summary(player.stats.renderTimes),
         ]
         return try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    private static func usage(of process: pid_t) -> (seconds: Double, joules: Double, instructions: Double) {
+        var usage = rusage_info_v6(), units = mach_timebase_info_data_t()
+        mach_timebase_info(&units)
+        _ = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(process, RUSAGE_INFO_V6, $0) }
+        }
+        let ticks = Double(usage.ri_user_time + usage.ri_system_time)
+        return (ticks * Double(units.numer) / Double(units.denom) / 1e9, Double(usage.ri_energy_nj) / 1e9, Double(usage.ri_instructions))
     }
 }

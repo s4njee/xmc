@@ -12,7 +12,7 @@ scripts/build-app.sh release
 APP=build/xmc.app
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $(date +%Y%m%d%H%M)" "$APP/Contents/Info.plist"
 scripts/collect-licenses.sh "$APP/Contents/Resources/Licenses"
-if otool -L "$APP/Contents/MacOS/xmc" "$APP"/Contents/Frameworks/*.dylib | grep -q /opt/homebrew; then echo "The app still depends on Homebrew" >&2; exit 1; fi
+if otool -L "$APP/Contents/MacOS/xmc" "$APP"/Contents/XPCServices/*/Contents/MacOS/XMCDecoder "$APP"/Contents/Frameworks/*.dylib | grep -q /opt/homebrew; then echo "The app still depends on Homebrew" >&2; exit 1; fi
 
 # Every binary must run on the oldest system we claim to support.
 CLAIMED="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")"; OLDEST="$CLAIMED"
@@ -23,14 +23,18 @@ for file in "$APP/Contents/MacOS/xmc" "$APP"/Contents/Frameworks/*.dylib; do
 done
 if [ "$OLDEST" != "$CLAIMED" ]; then
   /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $OLDEST" "$APP/Contents/Info.plist"
+  for info in "$APP"/Contents/XPCServices/*/Contents/Info.plist; do /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $OLDEST" "$info"; done
   echo "WARNING: this build needs macOS $OLDEST instead of $CLAIMED, because of libraries taken from Homebrew" >&2
 fi
 
 # Symbols, to make sense of crash reports later. They stay out of the disk image.
-dsymutil "$APP/Contents/MacOS/xmc" -o "build/xmc-$VERSION.dSYM" 2>/dev/null
+dsymutil "$APP/Contents/MacOS/xmc" "$APP/Contents/XPCServices/dev.xmc.player.decoder.xpc/Contents/MacOS/XMCDecoder" -o "build/xmc-$VERSION.dSYM" 2>/dev/null
 stamp=(--timestamp); [ "$IDENTITY" = - ] && stamp=(--timestamp=none)
 for lib in "$APP"/Contents/Frameworks/*.dylib; do
   [ -L "$lib" ] || codesign --force --options runtime "${stamp[@]}" --sign "$IDENTITY" "$lib"
+done
+for kind in decoder network-decoder; do
+  codesign --force --options runtime "${stamp[@]}" --entitlements "scripts/$kind.entitlements" --sign "$IDENTITY" "$APP/Contents/XPCServices/dev.xmc.player.$kind.xpc"
 done
 codesign --force --options runtime "${stamp[@]}" --entitlements scripts/entitlements.plist --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"

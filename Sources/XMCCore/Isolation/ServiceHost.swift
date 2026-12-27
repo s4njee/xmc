@@ -69,6 +69,8 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
     private var sent: [(id: Int, image: SubtitleImage)] = [] // on `drawing`
     private var lastID = 0
     private var reporter: StatusReporter?
+    private var awake: (() -> Void)?
+    private var batch = (generation: -1, sent: 0, count: 0, samples: Data()) // under `lock`
 
     init(_ connection: NSXPCConnection) { self.connection = connection }
 
@@ -78,6 +80,8 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
     private func send(_ event: PipelineEvent) { app?.event(Wire.encode(event)) }
 
     // MARK: DecodingService
+
+    func stayAwake(reply: @escaping () -> Void) { lock.withLock { awake = reply } }
 
     func open(_ request: Data, files: [FileHandle], reply: @escaping (Data?, String?) -> Void) {
         guard let request = Wire.decode(OpenRequest.self, request) else { return reply(nil, "Bad request") }
@@ -125,6 +129,7 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
         lock.withLock { reporter }?.stop()
         pipeline?.cancel()
         pipeline?.close()
+        lock.withLock { () -> (() -> Void)? in defer { awake = nil }; return awake }?()
     }
 
     func selectSubtitle(_ track: Int32) { subtitles.select(track < 0 ? nil : track) }
@@ -193,13 +198,34 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
     func audioRestarted(_ request: Restart, silent: Bool) { send(.audioRestarted(request, silent: silent)) }
 
     func audio(_ samples: UnsafePointer<Float>, _ count: Int, generation: Int) -> Bool {
+        // Many small messages cost more than the decoding. The first ones go at once, for a quick start.
+        let isDue = lock.withLock { () -> Bool in
+            if batch.generation != generation { batch = (generation, 0, 0, Data()) }
+            batch.samples.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: count * (pipeline?.channels ?? 0) * 4)
+            batch.count += count
+            return batch.sent < 8 || batch.count >= 4096
+        }
+        return isDue ? sendBatch(generation) : true
+    }
+
+    private func sendBatch(_ generation: Int) -> Bool {
+        let (samples, count) = lock.withLock { () -> (Data, Int) in
+            guard batch.generation == generation else { return (Data(), 0) }
+            defer { (batch.samples, batch.count) = (Data(), 0); batch.sent += 1 }
+            return (batch.samples, batch.count)
+        }
+        guard count > 0 else { return true }
         guard sound.enter(generation) else { return false }
-        guard let app, let channels = lock.withLock({ pipeline })?.channels else { sound.leave(generation, wanted: false); return false }
-        app.audio(Data(bytes: samples, count: count * channels * 4), count: count, generation: generation) { [sound] in sound.leave(generation, wanted: $0) }
+        guard let app, !samples.isEmpty else { sound.leave(generation, wanted: false); return false }
+        app.audio(samples, count: count, generation: generation) { [sound] in sound.leave(generation, wanted: $0) }
+        lock.withLock { reporter }?.wake()
         return true
     }
 
-    func audioEnded(generation: Int) { send(.audioEnded(generation: generation)) }
+    func audioEnded(generation: Int) {
+        guard sendBatch(generation) else { return }
+        send(.audioEnded(generation: generation))
+    }
     func subtitlesChanged() { send(.subtitlesChanged) }
 }
 
@@ -211,13 +237,14 @@ private final class StatusReporter: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var last: PipelineStatus?
     private var isStopped = false
+    private var sentAt = DispatchTime(uptimeNanoseconds: 0)
 
     init(_ pipeline: LocalPipeline, _ send: @escaping (PipelineStatus) -> Void) {
         self.pipeline = pipeline
         self.send = send
     }
 
-    func wake() { queue.async { self.tick(); self.start() } }
+    func wake() { queue.async { self.start(); self.tick() } }
     func stop() { queue.sync { isStopped = true; timer?.cancel(); timer = nil } }
 
     private func start() {
@@ -232,8 +259,14 @@ private final class StatusReporter: @unchecked Sendable {
     private func tick() {
         guard !isStopped else { return }
         let now = pipeline.status
-        if now != last { last = now; return send(now) }
-        // Nothing more will be read until the next picture is taken. A slow server is not that.
-        if now.hasEnded || now.secondsQueued >= 1.5 { timer?.cancel(); timer = nil }
+        // With plenty queued only the display of statistics cares, and nothing changes until the
+        // next picture is taken. A slow server is not that.
+        let isCalm = now.hasEnded || now.secondsQueued >= 1.5
+        let wasCalm = last.map { $0.hasEnded || $0.secondsQueued >= 1.5 } ?? false
+        if isCalm { timer?.cancel(); timer = nil }
+        let isSameKind = now.generation == last?.generation && now.hasEnded == last?.hasEnded && now.isGrowing == last?.isGrowing
+        guard now != last, !(isCalm && wasCalm && isSameKind && DispatchTime.now() < sentAt + 0.5) else { return }
+        (last, sentAt) = (now, .now())
+        send(now)
     }
 }

@@ -1,11 +1,13 @@
 import Foundation
 
-/// xmc [--mute] [--software] [--direct | --metal] [--stats] [--screen INDEX] [--exit-after SECONDS] [--stats-json PATH] [--snapshot PATH] [FILE...]
+/// xmc [--mute] [--software] [--in-process] [--direct | --metal] [--stats] [--screen INDEX] [--exit-after SECONDS] [--stats-json PATH] [--snapshot PATH] [FILE...]
 struct LaunchArguments {
     var files: [URL] = []
     var mute = false
     var showStats = false
     var softwareDecoding = false
+    /// Decode in the app instead of in the sandboxed service, to compare the two.
+    var inProcess = false
     /// Overrides the energy setting.
     var energy: EnergySaving?
     /// Which display to open the window on, for measurements.
@@ -21,6 +23,7 @@ struct LaunchArguments {
             case "--mute": mute = true
             case "--stats": showStats = true
             case "--software": softwareDecoding = true
+            case "--in-process": inProcess = true
             case "--direct": energy = .always
             case "--metal": energy = .never
             case "--screen": screen = rest.popFirst().flatMap(Int.init)

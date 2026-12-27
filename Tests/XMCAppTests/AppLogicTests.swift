@@ -93,5 +93,8 @@ final class AppLogicTests: XCTestCase {
         try Data().write(to: folder.appendingPathComponent("xmc-2026.ips"))
         XCTAssertEqual(reports.newest()?.lastPathComponent, "xmc-2026.ips")
         XCTAssertNil(reports.newest())
+        usleep(20_000)
+        try Data().write(to: folder.appendingPathComponent("XMCDecoder-2026.ips"))
+        XCTAssertEqual(reports.newest()?.lastPathComponent, "XMCDecoder-2026.ips")
     }
 }

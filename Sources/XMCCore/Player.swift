@@ -284,6 +284,8 @@ public final class Player: @unchecked Sendable {
     /// Whether playback continues once buffering or seeking is over.
     public var intendsToPlay: Bool { queue.sync { wantsPlay && state != .ended } }
     public var info: MediaInfo? { queue.sync { opened?.info } }
+    /// The process that reads and decodes the file, when it is not this one.
+    public var decoderProcess: pid_t? { queue.sync { (pipeline as? RemotePipeline)?.processIdentifier } }
     public var speed: Double { queue.sync { restart.speed } }
     public var audioTrack: Int32? { queue.sync { restart.audioStream >= 0 ? restart.audioStream : nil } }
     /// Where playback is, or where a seek in progress is heading.
@@ -499,8 +501,11 @@ public final class Player: @unchecked Sendable {
         guard state == .playing, now.videoDone, now.audioDone, clock.time() >= now.videoEnd else { return }
         if let output, output.ring.readable > 0 { return }
         if let end = opened?.info.duration, !hasVideo, clock.time() < end - 0.1, output == nil { return }
+        // From a service this can arrive a moment later than the end of the pictures.
+        guard let status = pipeline?.status, status.generation == restart.generation, status.hasEnded else { return }
         output?.pause()
         clock.hold(at: max(now.videoEnd, position))
+        if let problem = status.problem { return fail(problem) }
         stopTimer()
         set(.ended)
     }

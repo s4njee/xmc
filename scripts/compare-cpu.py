@@ -2,7 +2,8 @@
 """CPU time of xmc and of the system's own player (AVKit, as in QuickTime Player) on one file.
 
 They play in turns, there and back, so that a change in the load hits all of them. Counted are
-the app and the helper processes that appear with it, not the window server.
+the app and the helper processes that appear with it, not the window server. "in-process" is
+xmc without its sandboxed service.
 Usage: scripts/compare-cpu.py FILE [WIDTH HEIGHT]    The file must last 16 seconds.
 """
 import os, subprocess, sys, tempfile, time
@@ -26,7 +27,7 @@ def processes():
 def play(player, mode):
     before = processes()
     end = str(SECONDS + 4)
-    command = [player, clip, width, height, end] if mode == "system" else [app, "--mute", "--" + mode, "--exit-after", end, clip]
+    command = [player, clip, width, height, end] if mode == "system" else [app, "--mute", *("--" + m for m in mode.split()), "--exit-after", end, clip]
     p = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(3)
     first, start = processes(), time.time()
@@ -34,16 +35,17 @@ def play(player, mode):
     last, length = processes(), time.time() - start
     p.wait()
     def use(pid): return (last[pid][0] - first[pid][0]) / length * 100
-    helpers = [q for q in last if q in first and q not in before and last[q][1] == "VTDecoderXPCService"]
+    helpers = [q for q in last if q in first and q not in before and last[q][1] in ("VTDecoderXPCService", "XMCDecoder")]
     return use(p.pid) + sum(map(use, helpers))
 
 
 with tempfile.TemporaryDirectory() as folder:
     player = folder + "/system-player"
     subprocess.run(["swiftc", "-O", "-o", player, root + "/scripts/system-player.swift"], check=True)
-    results = {"direct": [], "metal": [], "system": []}
-    for mode in ["system", "direct", "metal", "metal", "direct", "system"]:
+    modes = ["system", "direct", "direct in-process", "metal", "metal in-process"]
+    results = {mode: [] for mode in modes}
+    for mode in modes + modes[::-1]:
         results[mode].append(play(player, mode))
 print("CPU, percent of one core, two runs each:")
 for mode, runs in results.items():
-    print(f"  {mode:<7}", "  ".join(f"{r:5.1f}" for r in runs))
+    print(f"  {mode:<18}", "  ".join(f"{r:5.1f}" for r in runs))

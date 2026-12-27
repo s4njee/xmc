@@ -32,9 +32,27 @@ ahead for AirPlay, `AVAudioEngine` does not.
 | The service tries to read another file | refused; it only sees the file handle it was given |
 
 The cost is small and the protection real: media files come from strangers, and FFmpeg parses
-them in C. The work is moving `MediaFile`, the decoders and `PacketBuffer` behind the service.
-Until then a malicious file runs with the user's full permissions. Fuzzing found no crash in
-about 18,000 damaged files, which lowers the risk but does not remove it.
+them in C. Fuzzing found no crash in about 18,000 damaged files, which lowers the risk but does
+not remove it.
+
+**Built since.** `MediaPipeline` is everything that touches a file's bytes: `LocalPipeline` runs it
+in the same process, `RemotePipeline` in a service. The app uses the service; the Swift package
+and the C interface decode in their host's process unless told otherwise.
+
+- There are two services with the same program. The one for files has no network. The one for
+  streams has the network, and no access to files.
+- The app opens a file and passes on a read-only handle. Pictures come back as IOSurfaces, without
+  copying. The app checks sizes, formats and numbers before it uses anything from a service.
+- The first picture appears as fast as before, in about 0.6 s from launch. For that, the app keeps
+  one request open: otherwise macOS runs a service at background priority, and it took 3 to 6 s.
+- After a crash a new service continues at the same place; macOS starts it in about 0.3 s. A second
+  crash within 10 seconds is reported as an error. Killing a service with `SIGKILL` is
+  different: macOS then waits until 10 seconds after its last start.
+- **What it does not do:** a service taken over by a file can still show wrong pictures and play
+  wrong sound, and read the file that is open. The one for streams can also use the network, the
+  local one included.
+- **What no longer works:** a playlist (`.m3u8`) saved on the Mac, because it points to other files.
+  Its address on the web works.
 
 ## E9.1 — Apple's frame processors: not now
 

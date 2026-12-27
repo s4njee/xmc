@@ -83,6 +83,7 @@ final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked 
         connection.interruptionHandler = { [weak self] in self?.lost() }
         connection.invalidationHandler = { [weak self] in self?.lost() }
         connection.resume()
+        service?.stayAwake {}
     }
 
     deinit { connection.invalidate() }
@@ -107,10 +108,11 @@ final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked 
 
     func open(_ options: PipelineOptions) throws -> PipelineOpened {
         channels = options.channels
+        let isPlaylist = url.isFileURL && ["m3u8", "m3u", "mpd"].contains(url.pathExtension.lowercased())
         let files = url.isFileURL ? try [openForReading(url), openForReading(url)] : []
         service?.open(Wire.encode(OpenRequest(url: url, options: options)), files: files) { [opened] reply, problem in
             if let reply = Wire.decode(OpenReply.self, reply) { opened.give(.success(reply)) }
-            else { opened.give(.failure(MediaError(problem ?? "The decoder sent something unusable"))) }
+            else { opened.give(.failure(MediaError(isPlaylist ? "Playlists saved on this Mac can't be opened: they point to other files, and xmc's decoder may only see the one you open. Open the address of the stream instead." : problem ?? "The decoder sent something unusable"))) }
         }
         let reply = try opened.wait()!.get()
         guard let service else { throw ServiceLost() }

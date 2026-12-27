@@ -190,6 +190,35 @@ class ConformanceTests: XCTestCase {
         XCTAssertGreaterThan(p.currentTime, 9.8)
     }
 
+    /// Not simply the end of the film: that would count as watched.
+    func testALostServerIsAnErrorAndKeepsThePosition() throws {
+        let normal = MediaFile.longestRetryDelay
+        MediaFile.longestRetryDelay = 1
+        defer { MediaFile.longestRetryDelay = normal }
+        let (port, process) = try server(["--rate", "250000", "--quit-after", "3"])
+        defer { process.terminate() }
+        let p = remote(port, "av1_flac51_24.mkv")
+        defer { p.close() }
+        p.open()
+        XCTAssertEqual(wait(p) { $0 == .playing }, .playing)
+        let state = wait(p, 40) { if case .failed = $0 { return true }; return $0 == .ended }
+        guard case .failed(let reason) = state else { return XCTFail("\(state)") }
+        XCTAssertTrue(reason.contains("connection"), reason)
+        XCTAssertGreaterThan(p.currentTime, 0.5)
+        XCTAssertLessThan(p.currentTime, 9.5)
+    }
+
+    func testAServerThatCannotJumpIsExplained() throws {
+        let (port, process) = try server(["--no-ranges"])
+        defer { process.terminate() }
+        let p = remote(port, "h264_aac_24.mp4") // its index is at the end
+        defer { p.close() }
+        p.open()
+        let state = wait(p) { if case .failed = $0 { return true }; return $0 == .ended }
+        guard case .failed(let reason) = state else { return XCTFail("\(state)") }
+        XCTAssertTrue(reason.contains("jumping"), reason)
+    }
+
     func testLiveStreamingPlaylists() throws {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: media.appendingPathComponent("../hls/plain.m3u8").path), "run scripts/make-samples.sh")
         let (port, process) = try server([], folder: "../hls")

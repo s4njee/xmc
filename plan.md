@@ -84,9 +84,10 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 | E7.4, E7.7 | Written. Open: a notched display, real media keys and AirPods |
 | E7.6 | Done and tested. Subtitles are put into the frames while the window is open, 4 ms for a 4K frame |
 | E7.13 | Not checked: needs an AirPlay device |
-| E8.1 to E8.4 | Done and tested: HTTP, HLS, dropped connections, files still being written, 8K, and a 120 GB file |
+| E8.1 to E8.4 | Done and tested: HTTP, HLS, dropped connections, a server that goes away, files still being written, 8K, and a 120 GB file |
 | E8.5 | `XMCFuzz` found no crash in about 18,000 damaged files. `.github/workflows/fuzz.yml` runs it for 30 minutes every night once it is on `main`. Open: a first night |
-| E8.6 | Done: the decision is go, before 1.0, and a prototype works. Moving the demuxer and decoders over is new work, not yet planned as a story |
+| E8.6 | Decided: go, before 1.0 |
+| E8.7, E8.8 | Done and tested. The app reads, decodes and draws subtitles in a sandboxed service: `scripts/check-sandbox.py` checks its limits and its recovery in the built app, and the player and format tests run through it as well. It costs about 2% of a core more. Open: signing with a Developer ID, with the rest of E11.1 |
 | E9.1 | Done: Apple's frame processors are not worth it now |
 | E9.2, E9.3 | Not built, because of E9.1 |
 | E9.4, E9.5 | Done and tested |
@@ -205,6 +206,8 @@ Story IDs are `E<epic>.<n>`. Each has a "Done when" acceptance check.
 - **E8.4 Large and unusual files.** 8K, very high bitrate, files over 100 GB, files still being written. *Done when:* no memory growth and seeking still works.
 - **E8.5 Fuzzing.** Fuzz the demux/decode entry points. *Done when:* a fuzzer runs nightly with no open crashes.
 - **E8.6 Process isolation (decide).** Evaluate running demux/decode in an XPC service so a malformed file cannot take down or compromise the app. *Done when:* a go/no-go decision with a prototype.
+- **E8.7 Sandboxed decoding.** Read, decode and draw subtitles in XPC services: one for files, which gets a file handle and no network, and one for streams, which gets the network and no files. *Done when:* every format plays as before, and the service can reach neither the user's files nor, for local files, the network.
+- **E8.8 Surviving a crash.** *Done when:* playback goes on at the same place within a second after the service crashes, and a file that crashes it again ends with a message instead of a loop.
 
 ### E9 — Advanced processing (stretch)
 
@@ -247,7 +250,7 @@ Story IDs are `E<epic>.<n>`. Each has a "Done when" acceptance check.
 | HDR behaviour differs between built-in XDR, external HDR and SDR displays | Wrong brightness or colours for some users | Test on all three classes early in E3; compare with QuickTime as reference |
 | Swift overhead or FFmpeg interop friction in hot paths (D4) | Dropped frames at high bitrates | Measure in M1 with E2.10 and E12.3; move hot loops into the C shim if needed |
 | Dolby Vision handling is under-documented | E3.6 slips | Treat as stretch within M3; HDR10 base-layer fallback first |
-| Malformed media as an attack surface | Security issues in a file-opening app | E8.5 fuzzing, E8.6 isolation decision before M4 |
+| Malformed media as an attack surface | Security issues in a file-opening app | E8.5 fuzzing, E8.7 sandboxed decoding |
 
 ## Suggested first two weeks
 

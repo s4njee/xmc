@@ -8,6 +8,10 @@ import IOSurface
 
 /// Implemented by the service. One connection plays one file, or makes previews of one.
 @objc protocol DecodingService {
+    /// Answers when the connection closes. macOS runs a service in the background, at a crawl,
+    /// unless the app is waiting for an answer, so the app always waits for this one.
+    func stayAwake(reply: @escaping () -> Void)
+
     /// `files` are for reading only: one for playback and one for `EarlierSubtitles`. Empty for a server.
     func open(_ request: Data, files: [FileHandle], reply: @escaping (_ opened: Data?, _ problem: String?) -> Void)
     func restart(_ request: Data)

@@ -66,6 +66,7 @@ final class PacketBuffer: @unchecked Sendable {
     private var lanes = [Lane](repeating: Lane(), count: MediaKind.allCases.count)
     private var bytes = 0
     private var ended = false
+    private var problem: String?
     private var aborted = false
     private var current = Restart()
 
@@ -79,7 +80,7 @@ final class PacketBuffer: @unchecked Sendable {
     var status: PipelineStatus {
         condition.withLock {
             var status = PipelineStatus()
-            (status.generation, status.hasEnded, status.bytes) = (current.generation, ended, bytes)
+            (status.generation, status.hasEnded, status.problem, status.bytes) = (current.generation, ended, problem, bytes)
             status.secondsQueued = lanes.filter(\.active).map { $0.seconds ?? Double($0.count) / 25 }.min() ?? 0
             status.videoPackets = lanes[MediaKind.video.rawValue].count
             status.audioPackets = lanes[MediaKind.audio.rawValue].count
@@ -145,10 +146,11 @@ final class PacketBuffer: @unchecked Sendable {
         }
     }
 
-    func finish(generation: Int) {
+    func finish(generation: Int, problem: String? = nil) {
         condition.withLock {
             guard generation == current.generation else { return }
             ended = true
+            self.problem = problem
             condition.broadcast()
         }
     }
