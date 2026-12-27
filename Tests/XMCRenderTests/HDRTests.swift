@@ -64,7 +64,10 @@ final class HDRTests: XCTestCase {
         commands.waitUntilCompleted()
         var halves = [Float16](repeating: 0, count: size * size * 4)
         target.getBytes(&halves, bytesPerRow: size * 8, from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0)
-        return (0..<size * size).map { SIMD3(Double(halves[$0 * 4]), Double(halves[$0 * 4 + 1]), Double(halves[$0 * 4 + 2])) }
+        return (0..<size * size).map { (i: Int) -> SIMD3<Double> in
+            let at = i * 4
+            return SIMD3<Double>(Double(halves[at]), Double(halves[at + 1]), Double(halves[at + 2]))
+        }
     }
 
     /// Nits shown for a grey (or coloured) PQ patch.
