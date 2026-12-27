@@ -2,7 +2,7 @@ import CAss
 import CFFmpeg
 import Foundation
 
-public struct SubtitleTrack: Sendable, Equatable, Identifiable {
+public struct SubtitleTrack: Sendable, Equatable, Identifiable, Codable {
     /// The stream index, or 1000 and up for separate files.
     public let id: Int32
     public let codec: String
@@ -12,10 +12,10 @@ public struct SubtitleTrack: Sendable, Equatable, Identifiable {
     public let isForced: Bool
     /// Pictures (Blu-ray, DVD) instead of text: they cannot be restyled.
     public let isBitmap: Bool
-    public let file: URL?
+    public internal(set) var file: URL?
 }
 
-public struct SubtitleStyle: Equatable, Sendable {
+public struct SubtitleStyle: Equatable, Sendable, Codable {
     /// Seconds; positive values show subtitles later.
     public var delay = 0.0
     public var scale = 1.0
@@ -28,7 +28,7 @@ public struct SubtitleStyle: Equatable, Sendable {
 }
 
 /// Where the picture is, in view pixels. It can stick out of the view when zoomed.
-public struct SubtitleGeometry: Equatable, Sendable {
+public struct SubtitleGeometry: Equatable, Sendable, Codable {
     public var viewWidth, viewHeight: Int
     public var videoX, videoY, videoWidth, videoHeight: Int
     /// Size of the video in its own pixels, as displayed.
@@ -139,8 +139,12 @@ public final class SubtitleStore: @unchecked Sendable {
     private var lastCue: (start: Double, geometry: SubtitleGeometry, revision: Int, image: SubtitleImage?)?
     private var configured: (geometry: SubtitleGeometry, revision: Int)?
 
-    init() {
-        library = xmc_ass_library_create()
+    /// Set when a sandboxed service has the subtitles and draws them; this is then only a front.
+    let remote: RemoteSubtitles?
+
+    init(remote: RemoteSubtitles? = nil) {
+        self.remote = remote
+        library = remote == nil ? xmc_ass_library_create() : nil
         if let library { ass_set_extract_fonts(library, 1) }
     }
 
@@ -153,12 +157,16 @@ public final class SubtitleStore: @unchecked Sendable {
 
     // MARK: Tracks
 
-    public var tracks: [SubtitleTrack] { lock.withLock { entries.map(\.track) } }
-    public var selectedTrack: SubtitleTrack? { lock.withLock { selected?.track } }
+    public var tracks: [SubtitleTrack] { remote?.tracks ?? lock.withLock { entries.map(\.track) } }
+    public var selectedTrack: SubtitleTrack? {
+        if let remote { return remote.selectedTrack }
+        return lock.withLock { selected?.track }
+    }
 
     public var style: SubtitleStyle {
-        get { lock.withLock { currentStyle } }
+        get { remote?.style ?? lock.withLock { currentStyle } }
         set {
+            if let remote { return remote.style = newValue }
             lock.withLock {
                 currentStyle = newValue
                 entries.forEach(applyFont)
@@ -169,6 +177,7 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// nil turns subtitles off.
     func select(_ id: Int32?) {
+        if let remote { return remote.select(id) }
         lock.withLock {
             selected = entries.first { $0.track.id == id }
             changed()
@@ -196,6 +205,7 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// Read a whole subtitle file. Returns the first new track.
     func load(file url: URL, language: String?) throws -> SubtitleTrack {
+        if let remote { return try remote.load(url, language) }
         var ctx: UnsafeMutablePointer<AVFormatContext>?
         var options: OpaquePointer?
         defer { av_dict_free(&options) }
@@ -372,7 +382,8 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// The picture for the video frame at `time`, or nil when there is nothing to show.
     public func image(at time: Double, _ geometry: SubtitleGeometry) -> SubtitleImage? {
-        lock.withLock {
+        if let remote { return remote.image(at: time, geometry) }
+        return lock.withLock {
             guard let entry = selected, geometry.viewWidth > 0, geometry.viewHeight > 0 else { return nil }
             let at = time - currentStyle.delay
             let key = Key(milliseconds: Int64((at * 1000).rounded()), geometry: geometry, revision: revision)
@@ -386,6 +397,7 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// Draw a coming picture ahead of time, off the display thread.
     public func prepare(_ time: Double, _ geometry: SubtitleGeometry) {
+        if let remote { return remote.prepare(time, geometry) }
         guard selectedTrack != nil else { return }
         prefetch.async { [weak self] in _ = self?.image(at: time, geometry) }
     }

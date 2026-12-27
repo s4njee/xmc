@@ -20,7 +20,7 @@ struct PipelineOpened {
     let audioStream: Int32
 }
 
-struct PipelineStatus: Codable {
+struct PipelineStatus: Codable, Equatable {
     var generation = -1
     /// Everything up to the end of the file has been read.
     var hasEnded = false
@@ -77,6 +77,7 @@ final class LocalPipeline: MediaPipeline, @unchecked Sendable {
     private let interrupt = Interrupt()
     private let workers = DispatchGroup()
     private var options = PipelineOptions()
+    var channels: Int { options.channels }
     private var file: MediaFile?
     private var decoder: VideoDecoder?
     private var hasAudio = false

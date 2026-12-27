@@ -2,10 +2,10 @@ import CFFmpeg
 import CoreVideo
 
 /// Colour description of a frame, independent of FFmpeg's enums.
-public struct ColorInfo: Equatable, Sendable {
-    public enum Matrix: Sendable { case bt601, bt709, bt2020, smpte240m, fcc }
-    public enum Primaries: Sendable { case bt709, bt601, bt2020, p3 }
-    public enum Transfer: Sendable { case sdr, pq, hlg }
+public struct ColorInfo: Equatable, Sendable, Codable {
+    public enum Matrix: Int, Sendable, Codable { case bt601, bt709, bt2020, smpte240m, fcc }
+    public enum Primaries: Int, Sendable, Codable { case bt709, bt601, bt2020, p3 }
+    public enum Transfer: Int, Sendable, Codable { case sdr, pq, hlg }
 
     public var matrix: Matrix
     public var primaries: Primaries

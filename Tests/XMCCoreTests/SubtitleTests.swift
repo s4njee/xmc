@@ -2,7 +2,7 @@ import CFFmpeg
 import XCTest
 @testable import XMCCore
 
-final class SubtitleTests: XCTestCase {
+class SubtitleTests: XCTestCase {
     private let media = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/media")
     private let geometry = SubtitleGeometry(viewWidth: 1280, viewHeight: 720, videoX: 0, videoY: 0, videoWidth: 1280,

@@ -13,8 +13,8 @@ public struct MediaError: LocalizedError, Equatable {
     }
 }
 
-public struct MediaInfo: Sendable {
-    public struct Video: Sendable {
+public struct MediaInfo: Sendable, Codable {
+    public struct Video: Sendable, Codable {
         public let codec: String
         public let width: Int
         public let height: Int
@@ -28,14 +28,14 @@ public struct MediaInfo: Sendable {
             return rotation == 90 || rotation == 270 ? (h, w) : (w, h)
         }
     }
-    public struct Audio: Sendable {
+    public struct Audio: Sendable, Codable {
         public let codec: String
         public let sampleRate: Int
         public let channels: Int
     }
     /// One selectable stream.
-    public struct Track: Sendable, Equatable, Identifiable {
-        public enum Kind: Sendable { case video, audio, subtitle }
+    public struct Track: Sendable, Equatable, Identifiable, Codable {
+        public enum Kind: Int, Sendable, Codable { case video, audio, subtitle }
         public let id: Int32
         public let kind: Kind
         public let codec: String
@@ -46,7 +46,7 @@ public struct MediaInfo: Sendable {
         public let isForced: Bool
     }
 
-    public struct Chapter: Sendable, Equatable {
+    public struct Chapter: Sendable, Equatable, Codable {
         public let start: Double
         public let title: String
     }

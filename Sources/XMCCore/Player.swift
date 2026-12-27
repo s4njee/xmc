@@ -27,6 +27,8 @@ public final class Player: @unchecked Sendable {
         public var subtitleLanguages: [String] = []
         /// ISO codes, most wanted first. Empty: the file's own default.
         public var audioLanguages: [String] = []
+        /// Where files are read and decoded: in a sandboxed service, or in this process when nil.
+        public var isolation = IsolatedDecoding.standard
         /// Position to begin at.
         public var startTime = 0.0
         public init() {}
@@ -44,7 +46,7 @@ public final class Player: @unchecked Sendable {
     public let clock = PlaybackClock()
     public let frames = FrameQueue(capacity: 8)
     public let stats = PlaybackStats()
-    public let subtitles = SubtitleStore()
+    public let subtitles: SubtitleStore
     /// Called on the main thread.
     public var onStateChange: ((State) -> Void)?
     /// Called on the main thread once the file is open.
@@ -62,6 +64,9 @@ public final class Player: @unchecked Sendable {
     private let limits: PacketBuffer.Limits
     private var opened: PipelineOpened?
     private var output: AudioOutput?
+    /// Set while a new service is being prepared: where to go on.
+    private var recovery: Double?
+    private var lostAt = -Double.infinity
     private var hasVideo = false
     private var timer: DispatchSourceTimer?
     private var wantsPlay = true
@@ -100,6 +105,7 @@ public final class Player: @unchecked Sendable {
     init(url: URL, options: Options, limits: PacketBuffer.Limits) {
         self.url = url
         self.limits = limits
+        subtitles = SubtitleStore(remote: options.isolation.map { _ in RemoteSubtitles() })
         self.options = options
         volume = options.volume
     }
@@ -110,20 +116,69 @@ public final class Player: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, self.state == .idle else { return }
             self.set(.opening)
-            let pipeline = LocalPipeline(source: MediaSource(url: self.url), subtitles: self.subtitles, client: self, limits: self.limits)
-            self.pipeline = pipeline
-            // A server can take its time, and everyone else needs the queue meanwhile.
-            self.opening.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                let device = AudioOutput.deviceFormat()
-                let result = Result { try pipeline.open(self.pipelineOptions(device)) }
-                self.opening.leave()
-                self.queue.async {
-                    guard !self.flags.withLock({ self.closed }) else { return }
-                    do { try self.finishOpening(result.get(), device) } catch { self.fail(error.localizedDescription) }
-                }
+            self.load()
+        }
+    }
+
+    private func makePipeline() -> MediaPipeline {
+        guard let isolation = options.isolation, let remote = subtitles.remote else {
+            return LocalPipeline(source: MediaSource(url: url), subtitles: subtitles, client: self, limits: limits)
+        }
+        return RemotePipeline(url: url, isolation: isolation, subtitles: remote, client: self,
+                              onLost: { [weak self] pipeline in self?.queue.async { self?.lost(pipeline) } })
+    }
+
+    /// Opens the file, or opens it again after the service was lost.
+    private func load(retries: Int = 1) {
+        let pipeline = makePipeline(), sound = output.map { (rate: Int($0.ring.sampleRate), channels: $0.ring.channels) }
+        self.pipeline = pipeline
+        // A server can take its time, and everyone else needs the queue meanwhile.
+        opening.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let device = sound ?? AudioOutput.deviceFormat()
+            let result = Result { try pipeline.open(self.pipelineOptions(device)) }
+            self.opening.leave()
+            self.queue.async {
+                guard !self.flags.withLock({ self.closed }), self.pipeline === pipeline else { return }
+                do {
+                    let file = try result.get()
+                    if self.recovery == nil { try self.finishOpening(file, device) } else { self.finishRecovery() }
+                } catch is ServiceLost where retries > 0 {
+                    pipeline.close()
+                    self.load(retries: retries - 1)
+                } catch { self.fail(error is ServiceLost ? Self.crashMessage : error.localizedDescription) }
             }
         }
+    }
+
+    private static let crashMessage = "The decoder stopped twice at this place in the file"
+
+    /// The service crashed, probably because of the file. Try once to go on from here in a new one.
+    private func lost(_ old: RemotePipeline) {
+        guard pipeline === old, opened != nil, recovery == nil, !flags.withLock({ closed }) else { return } // `load` handles the rest
+        let now = CACurrentMediaTime(), target = queuedSeek?.target ?? position
+        output?.pause()
+        clock.hold(at: target)
+        stopTimer()
+        (started, pictureReady) = (false, false)
+        queuedSteps.removeAll()
+        // Frees whoever waits to hand something over.
+        restart.generation += 1
+        let generation = restart.generation
+        flags.withLock { progress = Progress(generation: generation, videoDone: false, audioReady: false, audioDone: false) }
+        frames.reset(generation: generation)
+        old.close()
+        guard now - lostAt > 10 else { return fail(Self.crashMessage) }
+        lostAt = now
+        recovery = target
+        if ![.ended, .opening].contains(state) { set(.seeking) }
+        load()
+    }
+
+    private func finishRecovery() {
+        guard let target = recovery else { return }
+        recovery = nil
+        if state != .ended { begin(at: target, exact: true) }
     }
 
     private func pipelineOptions(_ device: (rate: Int, channels: Int)?) -> PipelineOptions {
@@ -245,6 +300,7 @@ public final class Player: @unchecked Sendable {
     private var isLoaded: Bool { opened != nil && [.playing, .paused, .seeking, .ended, .opening, .buffering].contains(state) }
 
     private var position: Double {
+        if let recovery { return recovery }
         let time = clock.time()
         guard time.isFinite else { return restart.target }
         let duration = pipeline?.status.isGrowing == true ? 0 : opened?.info.duration ?? 0
@@ -296,6 +352,7 @@ public final class Player: @unchecked Sendable {
         let target = max(0, duration > 0 ? min(time, duration) : time)
         // While dragging, let the picture of the last seek arrive before starting the next one;
         // otherwise a fast drag would show nothing at all.
+        if recovery != nil { return recovery = target }
         if !exact, !pictureReady, CACurrentMediaTime() - restartedAt < 0.5 {
             queuedSeek = (target, exact)
             return
@@ -306,6 +363,7 @@ public final class Player: @unchecked Sendable {
     /// Restart every thread at `target` with the current speed and tracks.
     private func begin(at target: Double, exact: Bool, moveDemuxer: Bool = true, container: Double? = nil,
                        attempt: Int = 0, keepSteps: Bool = false) {
+        if recovery != nil { return recovery = target }
         output?.pause() // the audio thread may only empty the ring while the device is idle
         queuedSeek = nil
         if !keepSteps { queuedSteps.removeAll(); steppingBack = false }
@@ -347,7 +405,7 @@ public final class Player: @unchecked Sendable {
     }
 
     private func stepFrame(forward: Bool) {
-        guard isLoaded, hasVideo else { return }
+        guard isLoaded, hasVideo, recovery == nil else { return }
         if state == .ended && forward { return }
         wantsPlay = false
         output?.pause()

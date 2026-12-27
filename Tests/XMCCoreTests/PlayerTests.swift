@@ -2,7 +2,7 @@ import XCTest
 @testable import XMCCore
 
 /// The whole player, muted and without a window. Uses the audio device when there is one.
-final class PlayerTests: XCTestCase {
+class PlayerTests: XCTestCase {
     private func player(_ name: String) throws -> Player {
         let url = MediaTests.samples.appendingPathComponent("media/\(name)")
         try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "Run scripts/make-samples.sh first")

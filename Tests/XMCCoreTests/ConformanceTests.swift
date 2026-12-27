@@ -2,7 +2,7 @@ import XCTest
 @testable import XMCCore
 
 /// Plays every clip in samples/media through the whole player: start, run, seek, run on, end.
-final class ConformanceTests: XCTestCase {
+class ConformanceTests: XCTestCase {
     private let media = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/media")
     private static let broken: Set<String> = ["garbage.mp4"]

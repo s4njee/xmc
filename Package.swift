@@ -28,6 +28,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "xmc", targets: ["XMCApp"]),
+        .executable(name: "XMCDecoder", targets: ["XMCDecoder"]),
         .library(name: "XMC", targets: ["XMCCore", "XMCRender"]),
         .library(name: "XMCEmbed", type: .dynamic, targets: ["XMCEmbed", "CXMC"]), // C interface
     ],
@@ -40,6 +41,8 @@ let package = Package(
         .target(name: "XMCCore", dependencies: ["CFFmpeg", "CAudioRing", "CAss"], swiftSettings: swiftHeaders),
         .target(name: "XMCRender", dependencies: ["XMCCore", "CFFmpeg"], swiftSettings: swiftHeaders),
         .executableTarget(name: "XMCApp", dependencies: ["XMCCore", "XMCRender"], swiftSettings: swiftHeaders),
+        // The sandboxed service inside the app.
+        .executableTarget(name: "XMCDecoder", dependencies: ["XMCCore"], swiftSettings: swiftHeaders),
         .target(name: "CXMC"),
         .target(name: "XMCEmbed", dependencies: ["CXMC", "XMCCore", "XMCRender"], swiftSettings: swiftHeaders),
         .executableTarget(name: "MiniPlayer", dependencies: ["XMCCore", "XMCRender"], path: "Examples/MiniPlayer", swiftSettings: swiftHeaders),
