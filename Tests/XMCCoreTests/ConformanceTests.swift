@@ -252,10 +252,21 @@ final class ConformanceTests: XCTestCase {
         p.setSpeed(4)
         usleep(10_000_000)
         let start = footprint(), began = Date(), from = p.clock.time()
-        var most = start, worstPicture = 0.0, next = Date()
-        while p.currentState != .ended, Date().timeIntervalSince(began) < 3600 {
+        var most = start, worstPicture = 0.0, next = Date(), lastLoop = Date(), late = 0, total = 0
+        let limit = ProcessInfo.processInfo.environment["XMC_SOAK_SECONDS"].flatMap(Double.init) ?? 3600
+        while p.currentState != .ended, Date().timeIntervalSince(began) < limit {
             let now = p.clock.time() // stand in for the display
-            if let due = p.frames.dequeue(at: now) { worstPicture = max(worstPicture, now - due.frame.pts) }
+            let pause = Date().timeIntervalSince(lastLoop) // this thread's own stalls are not the player's fault
+            lastLoop = Date()
+            if let due = p.frames.dequeue(at: now) {
+                let behind = now - due.frame.pts
+                worstPicture = max(worstPicture, behind)
+                total += 1
+                if behind > 0.4 { // 100 ms of real time
+                    late += 1
+                    print(String(format: "SOAK late at %.1f s: picture %.0f ms behind, this thread paused %.0f ms, %d frames and %d packets queued", now, behind * 250, pause * 1000, p.queues.frames, p.queues.videoPackets))
+                }
+            }
             usleep(8000)
             if Date() > next {
                 most = max(most, footprint()); next = Date().addingTimeInterval(120)
@@ -263,8 +274,8 @@ final class ConformanceTests: XCTestCase {
             }
         }
         let real = Date().timeIntervalSince(began)
-        print(String(format: "SOAK done: %.0f s of film in %.0f s, memory %.1f -> %.1f MB (most %.1f), picture late by at most %.0f ms, underrun %d", p.currentTime - from, real, start, footprint(), most, worstPicture * 1000, p.underrunFrames))
-        XCTAssertEqual(p.currentState, .ended)
+        print(String(format: "SOAK done: %.0f s of film in %.0f s, memory %.1f -> %.1f MB (most %.1f), picture late by at most %.0f ms, underrun %d, late %d of %d", p.currentTime - from, real, start, footprint(), most, worstPicture * 1000, p.underrunFrames, late, total))
+        if limit >= 3600 { XCTAssertEqual(p.currentState, .ended) }
         XCTAssertLessThan(most, start + 40)
     }
 }

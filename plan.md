@@ -68,12 +68,12 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 |---|---|
 | E0.1 to E0.4, E0.6 | Done. A Swift package plus `scripts/build-app.sh`, not an Xcode project. dav1d and libass come from Homebrew and need macOS 26, so a macOS 14 release needs them built from source |
 | E0.5 CI | Runs the tests that need no display or sound device. Open: blocking merges, a repository setting |
-| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. Open: a 2-hour run at normal speed, CPU use against QuickTime |
+| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film at 4x speed grew memory by 3 MB. Its worst picture came 1.2 s late, cause unknown: a second run of 4 minutes had none over 40 ms. Open: 2 hours at normal speed, looking for that delay; CPU use against QuickTime |
 | E1.6 | Decided: keep our own clock |
 | E1.7 to E1.11 | Done and tested |
 | E2.1 to E2.10 | Done; colours, scaling and dithering tested against reference values. Open: moving between displays, 120 Hz, a 10-minute pacing run, a user interface for crop, an Instruments check for copies |
 | E3.1 to E3.7 | Done; tone mapping, HLG and Dolby Vision profile 5 tested by calculation, profile 8.1 on a real film. Open: every check on an HDR display, and a real profile 5 file |
-| E4.1, E4.2, E4.5, E4.7 | Done and tested. Open: the 2-hour underrun check at normal speed |
+| E4.1, E4.2, E4.5, E4.7 | Done and tested, without an underrun in a 2-hour film at 4x speed. Open: the same at normal speed |
 | E4.3, E4.4 | Tested with a simulated device change. Open: real headphones and AirPods |
 | E4.6 | 5.1 and 7.1 output tested offline. Open: a real receiver. Bitstream passthrough is not written |
 | E5.1 to E5.3, E5.6 | Done and tested. Rotated and Dolby Vision profile 5 video always uses the Metal path |
