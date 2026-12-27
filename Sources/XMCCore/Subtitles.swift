@@ -95,6 +95,7 @@ public final class SubtitleStore: @unchecked Sendable {
         /// Text subtitles.
         var script: UnsafeMutablePointer<ASS_Track>?
         var hasOwnStyles = false
+        var emoji = EmojiTable()
         var seen = Set<Int>()
         /// Bitmap subtitles: packets are kept and decoded only around the current time.
         var packets: [(time: Double, packet: Packet)] = []
@@ -350,10 +351,21 @@ public final class SubtitleStore: @unchecked Sendable {
                 var hasher = Hasher()
                 hasher.combine(content); hasher.combine(from); hasher.combine(lasts)
                 guard entry.seen.insert(hasher.finalize()).inserted else { continue }
-                var line = Array(("\(entry.seen.count)" + content).utf8CString)
+                var line = Array(("\(entry.seen.count)" + Self.markEmoji(content, entry, script)).utf8CString)
                 ass_process_chunk(script, &line, Int32(line.count - 1), Int64(from), Int64(lasts))
             }
         }
+    }
+
+    /// `content` is ",Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text".
+    private static func markEmoji(_ content: Substring, _ entry: Entry, _ script: UnsafeMutablePointer<ASS_Track>) -> String {
+        let fields = content.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)
+        guard fields.count == 9 else { return String(content) }
+        var hasBox = false
+        for i in 0..<Int(script.pointee.n_styles) where script.pointee.styles[i].Name.map({ String(cString: $0) == fields[2] }) == true {
+            hasBox = script.pointee.styles[i].BorderStyle >= 3
+        }
+        return fields[..<8].joined(separator: ",") + "," + entry.emoji.replace(in: fields[8], hasBox: hasBox)
     }
 
     // MARK: Drawing
@@ -406,8 +418,15 @@ public final class SubtitleStore: @unchecked Sendable {
         var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
         lastText = nil
         if xmc_ass_bounds(images, &x, &y, &w, &h) != 0 {
+            let places = entry.emoji.places(in: images)
+            // A square that was cut off or turned can be smaller than its emoji.
+            var area = CGRect(x: Int(x), y: Int(y), width: Int(w), height: Int(h))
+            for place in places { area = area.union(EmojiTable.frame(place).insetBy(dx: -1, dy: -1)) }
+            area = area.integral
+            (x, y, w, h) = (Int32(area.minX), Int32(area.minY), Int32(area.width), Int32(area.height))
             var pixels = [UInt8](repeating: 0, count: Int(w) * Int(h) * 4)
-            xmc_ass_blend(images, &pixels, w * 4, x, y)
+            xmc_ass_blend(images, &pixels, w * 4, x, y, EmojiTable.marker, places.isEmpty ? 0 : EmojiTable.mask)
+            entry.emoji.draw(places, &pixels, x: Int(x), y: Int(y), width: Int(w), height: Int(h))
             lastText = SubtitleImage(pixels: pixels, width: Int(w), height: Int(h), x: Double(x), y: Double(y),
                                      displayWidth: Double(w), displayHeight: Double(h))
         }
