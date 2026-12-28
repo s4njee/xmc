@@ -13,8 +13,8 @@ public struct MediaError: LocalizedError, Equatable {
     }
 }
 
-public struct MediaInfo: Sendable {
-    public struct Video: Sendable {
+public struct MediaInfo: Sendable, Codable {
+    public struct Video: Sendable, Codable {
         public let codec: String
         public let width: Int
         public let height: Int
@@ -28,14 +28,14 @@ public struct MediaInfo: Sendable {
             return rotation == 90 || rotation == 270 ? (h, w) : (w, h)
         }
     }
-    public struct Audio: Sendable {
+    public struct Audio: Sendable, Codable {
         public let codec: String
         public let sampleRate: Int
         public let channels: Int
     }
     /// One selectable stream.
-    public struct Track: Sendable, Equatable, Identifiable {
-        public enum Kind: Sendable { case video, audio, subtitle }
+    public struct Track: Sendable, Equatable, Identifiable, Codable {
+        public enum Kind: Int, Sendable, Codable { case video, audio, subtitle }
         public let id: Int32
         public let kind: Kind
         public let codec: String
@@ -46,7 +46,7 @@ public struct MediaInfo: Sendable {
         public let isForced: Bool
     }
 
-    public struct Chapter: Sendable, Equatable {
+    public struct Chapter: Sendable, Equatable, Codable {
         public let start: Double
         public let title: String
     }
@@ -69,8 +69,20 @@ final class Interrupt: @unchecked Sendable {
     func set() { lock.withLock { flag = true } }
 }
 
+/// Where a file comes from. A sandboxed process cannot open paths; it gets handles instead.
+struct MediaSource {
+    let url: URL
+    /// Opened by someone else, for reading only. Each opening needs its own, because copies of a
+    /// handle share their position.
+    var handles: (() -> FileHandle?)?
+    /// Not on a server.
+    var isLocal: Bool { url.isFileURL }
+}
+
 /// An open container: reads packets for the chosen video and audio streams.
 final class MediaFile: @unchecked Sendable {
+    /// Seconds between attempts to reach a server that has gone. FFmpeg gives up after about six times that.
+    static var longestRetryDelay = 8
     private(set) var context: UnsafeMutablePointer<AVFormatContext>
     let info: MediaInfo
     let videoStream: UnsafeMutablePointer<AVStream>?
@@ -80,13 +92,17 @@ final class MediaFile: @unchecked Sendable {
     /// Subtracted from every timestamp so that playback starts at zero.
     let startTime: Double
     /// Set when reading stopped because of an error instead of a clean end of file.
-    private(set) var readError: MediaError?
 
     private let openedSize: UInt64
     private let interrupt: Interrupt
     private let url: URL
+    private let handle: FileHandle?
+    private var input: UnsafeMutablePointer<AVIOContext>?
 
-    init(url: URL, interrupt: Interrupt = Interrupt()) throws {
+    convenience init(url: URL, interrupt: Interrupt = Interrupt()) throws { try self.init(MediaSource(url: url), interrupt: interrupt) }
+
+    init(_ source: MediaSource, interrupt: Interrupt = Interrupt()) throws {
+        let url = source.url
         self.url = url
         self.interrupt = interrupt
         var ctx: UnsafeMutablePointer<AVFormatContext>? = avformat_alloc_context()
@@ -97,19 +113,49 @@ final class MediaFile: @unchecked Sendable {
         defer { av_dict_free(&options) }
         if !url.isFileURL {
             for (key, value) in ["reconnect": "1", "reconnect_on_network_error": "1", "reconnect_streamed": "1",
-                                 "reconnect_delay_max": "8", "rw_timeout": "15000000", "user_agent": "xmc",
+                                 "reconnect_delay_max": String(Self.longestRetryDelay), "rw_timeout": "15000000", "user_agent": "xmc",
                                  "protocol_whitelist": "http,https,tcp,tls,crypto,data,httpproxy"] {
                 av_dict_set(&options, key, value, 0)
             }
         }
+        if let handles = source.handles {
+            guard let handle = handles() else { throw MediaError("Could not open \(url.lastPathComponent)") }
+            self.handle = handle
+            var settings: OpaquePointer?
+            defer { av_dict_free(&settings) }
+            av_dict_set(&settings, "fd", String(handle.fileDescriptor), 0)
+            let ret = avio_open2(&input, "fd:", AVIO_FLAG_READ, nil, &settings)
+            guard ret >= 0 else {
+                avformat_free_context(ctx)
+                throw MediaError("Could not open \(url.lastPathComponent)", code: ret)
+            }
+            ctx?.pointee.pb = input // the name is then only a hint about the format
+        } else {
+            handle = nil
+        }
         // The explicit protocol keeps names containing ":" from being parsed as URLs.
         let ret = avformat_open_input(&ctx, url.isFileURL ? "file:" + url.path : url.absoluteString, nil, &options)
         guard ret >= 0, let opened = ctx else {
+            avio_closep(&input)
             throw MediaError("Could not open \(url.lastPathComponent)", code: ret)
+        }
+        // With the index at the end, playing means going back, and FFmpeg would read rubbish instead.
+        if let pb = opened.pointee.pb, pb.pointee.seekable == 0 {
+            let here = avio_seek(pb, 0, SEEK_CUR)
+            let isBehind = (0..<Int(opened.pointee.nb_streams)).contains { index in
+                guard let first = avformat_index_get_entry(opened.pointee.streams[index], 0) else { return false }
+                return first.pointee.pos + 1_000_000 < here
+            }
+            if isBehind {
+                avformat_close_input(&ctx)
+                avio_closep(&input)
+                throw MediaError("This file needs a server that allows jumping within it, and this one does not")
+            }
         }
         let probed = avformat_find_stream_info(opened, nil)
         guard probed >= 0 else {
             avformat_close_input(&ctx)
+            avio_closep(&input)
             throw MediaError("Could not read \(url.lastPathComponent)", code: probed)
         }
 
@@ -123,13 +169,14 @@ final class MediaFile: @unchecked Sendable {
         let audio = best(AVMEDIA_TYPE_AUDIO, related: video?.pointee.index ?? -1)
         guard video != nil || audio != nil else {
             avformat_close_input(&ctx)
+            avio_closep(&input)
             throw MediaError("\(url.lastPathComponent) has no playable video or audio")
         }
 
         func codecName(_ stream: UnsafeMutablePointer<AVStream>) -> String {
             String(cString: avcodec_get_name(stream.pointee.codecpar.pointee.codec_id))
         }
-        openedSize = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? UInt64 ?? 0
+        openedSize = Self.attributes(url, handle)?.size ?? 0
         let start = opened.pointee.start_time
         var duration = opened.pointee.duration
         // Recordings whose clock jumps look hours long. No real video needs under 8 kbit/s.
@@ -188,6 +235,7 @@ final class MediaFile: @unchecked Sendable {
     deinit {
         var ctx: UnsafeMutablePointer<AVFormatContext>? = context
         avformat_close_input(&ctx)
+        avio_closep(&input) // FFmpeg leaves an input that it did not open itself
     }
 
     func stream(_ index: Int32) -> UnsafeMutablePointer<AVStream>? {
@@ -195,11 +243,21 @@ final class MediaFile: @unchecked Sendable {
     }
 
     /// Demux loop: runs until the buffer is aborted, sleeping at the end of the file.
+    /// Why a stream ends here, if not because it is over. Many formats report a lost connection
+    /// as the end of the file.
+    private func networkProblem(_ code: Int32, _ hasRead: Bool) -> String? {
+        let connection = context.pointee.pb?.pointee.error ?? 0
+        if let error = [code, connection].first(where: { $0 < 0 && $0 != XMC_EOF && $0 != XMC_EAGAIN }) {
+            return MediaError("The connection was lost", code: error).message
+        }
+        return hasRead ? nil : "The server sent no sound or pictures"
+    }
+
     func readAll(into buffer: PacketBuffer) {
         var restart = Restart(generation: -1)
         var failures = 0
         var timestamps = TimestampRepair(context)
-        var size = openedSize, quietSince = Date()
+        var size = openedSize, quietSince = Date(), hasRead = false
         while true {
             switch buffer.next(after: restart.generation) {
             case .aborted: return
@@ -231,11 +289,11 @@ final class MediaFile: @unchecked Sendable {
                         continue
                     }
                 }
-                if ret != XMC_EOF { readError = MediaError("Read failed", code: ret) }
-                buffer.finish(generation: restart.generation)
+                buffer.finish(generation: restart.generation, problem: url.isFileURL ? nil : networkProblem(ret, hasRead))
                 continue
             }
             failures = 0
+            hasRead = true
             timestamps.apply(to: p, main: videoStream?.pointee.index ?? restart.audioStream)
             let index = p.pointee.stream_index
             if index == videoStream?.pointee.index {
@@ -255,9 +313,14 @@ final class MediaFile: @unchecked Sendable {
 
     /// Size of the file if it changed within the last few seconds, else nil.
     private func writtenSize() -> UInt64? {
-        guard let values = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let changed = values[.modificationDate] as? Date, Date().timeIntervalSince(changed) < 5 else { return nil }
-        return values[.size] as? UInt64
+        guard let now = Self.attributes(url, handle), Date().timeIntervalSince(now.changed) < 5 else { return nil }
+        return now.size
+    }
+
+    private static func attributes(_ url: URL, _ handle: FileHandle?) -> (size: UInt64, changed: Date)? {
+        var info = stat()
+        guard handle.map({ fstat($0.fileDescriptor, &info) }) ?? (url.isFileURL ? stat(url.path, &info) : -1) == 0 else { return nil }
+        return (UInt64(max(0, info.st_size)), Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9))
     }
 
     private func select(_ request: Restart, in buffer: PacketBuffer) {

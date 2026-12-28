@@ -28,10 +28,11 @@ int xmc_ass_bounds(const ASS_Image *i, int *x, int *y, int *w, int *h) {
 
 static inline uint32_t div255(uint32_t v) { return (v + 128 + ((v + 128) >> 8)) >> 8; }
 
-void xmc_ass_blend(const ASS_Image *i, uint8_t *bgra, int stride, int x, int y) {
+void xmc_ass_blend(const ASS_Image *i, uint8_t *bgra, int stride, int x, int y,
+                   uint32_t skip, uint32_t mask) {
     for (; i; i = i->next) {
         const uint32_t r = i->color >> 24, g = i->color >> 16 & 255, b = i->color >> 8 & 255, opacity = 255 - (i->color & 255);
-        if (!opacity) continue;
+        if (!opacity || (mask && (i->color & mask) == skip)) continue;
         for (int row = 0; row < i->h; row++) {
             const uint8_t *src = i->bitmap + (ptrdiff_t)row * i->stride;
             uint8_t *dst = bgra + (ptrdiff_t)(i->dst_y - y + row) * stride + (ptrdiff_t)(i->dst_x - x) * 4;

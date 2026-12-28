@@ -6,7 +6,7 @@ typealias Packet = UnsafeMutablePointer<AVPacket>
 enum MediaKind: Int, CaseIterable { case video, audio, subtitle }
 
 /// "Restart from here": a seek, and also a track switch or speed change at the same position.
-struct Restart {
+struct Restart: Codable {
     /// Every restart gets a new generation. Threads drop anything that belongs to an older one.
     var generation = 0
     /// Media time playback resumes from.
@@ -66,6 +66,7 @@ final class PacketBuffer: @unchecked Sendable {
     private var lanes = [Lane](repeating: Lane(), count: MediaKind.allCases.count)
     private var bytes = 0
     private var ended = false
+    private var problem: String?
     private var aborted = false
     private var current = Restart()
 
@@ -76,11 +77,15 @@ final class PacketBuffer: @unchecked Sendable {
     var bytesQueued: Int { condition.withLock { bytes } }
     func count(_ kind: MediaKind) -> Int { condition.withLock { lanes[kind.rawValue].count } }
 
-    /// Everything up to the end of the file has been read.
-    var hasEnded: Bool { condition.withLock { ended } }
-    /// How much playback is waiting: the least of the active tracks.
-    var secondsQueued: Double {
-        condition.withLock { lanes.filter(\.active).map { $0.seconds ?? Double($0.count) / 25 }.min() ?? 0 }
+    var status: PipelineStatus {
+        condition.withLock {
+            var status = PipelineStatus()
+            (status.generation, status.hasEnded, status.problem, status.bytes) = (current.generation, ended, problem, bytes)
+            status.secondsQueued = lanes.filter(\.active).map { $0.seconds ?? Double($0.count) / 25 }.min() ?? 0
+            status.videoPackets = lanes[MediaKind.video.rawValue].count
+            status.audioPackets = lanes[MediaKind.audio.rawValue].count
+            return status
+        }
     }
 
     private var shouldWait: Bool {
@@ -141,10 +146,11 @@ final class PacketBuffer: @unchecked Sendable {
         }
     }
 
-    func finish(generation: Int) {
+    func finish(generation: Int, problem: String? = nil) {
         condition.withLock {
             guard generation == current.generation else { return }
             ended = true
+            self.problem = problem
             condition.broadcast()
         }
     }

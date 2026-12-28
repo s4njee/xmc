@@ -11,6 +11,7 @@ public final class PlayerView: NSView {
     private let presenter = DirectPresenter()
     private let geometryRenderer: VideoRenderer
     private var headroomTimer: Timer?
+    private var screenObserver: NSObjectProtocol?
     private var fillsLayer = false
     /// Whether frames bypass our shaders right now.
     public private(set) var isDirect = false
@@ -18,6 +19,9 @@ public final class PlayerView: NSView {
     public var prefersDirect = false { didSet { updatePath() } }
     /// For Picture in Picture.
     public var directLayer: AVSampleBufferDisplayLayer { presenter.layer }
+    /// Put subtitles into the frames on the direct path, for a window that shows nothing else.
+    public var burnsSubtitles = false { didSet { if isDirect { presenter.setBurning(burnsSubtitles) } } }
+    var burntFrames: Int { presenter.burntFrames }
     var hasDirectSubtitle: Bool { !presenter.subtitleLayer.isHidden && presenter.subtitleLayer.contents != nil }
     public var directStatistics: (frames: Int, worstClockError: Double) { presenter.statistics }
 
@@ -42,7 +46,10 @@ public final class PlayerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    deinit { driver.stop() }
+    deinit {
+        driver.stop()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    }
 
     public override func makeBackingLayer() -> CALayer { metalLayer }
 
@@ -78,6 +85,7 @@ public final class PlayerView: NSView {
         let current = driver.suspend()
         isDirect = true
         presenter.start(player, current: current)
+        presenter.setBurning(burnsSubtitles)
         layoutDirect()
         presenter.layer.isHidden = false // above the Metal picture, which stays until this one has something
     }
@@ -133,13 +141,26 @@ public final class PlayerView: NSView {
         updateDrawableSize()
         headroomTimer?.invalidate()
         headroomTimer = nil
-        guard window != nil else { return }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        screenObserver = nil
+        guard let window else { return }
         driver.start()
+        screenObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screenChanged() }
+        }
+        screenChanged()
         // Headroom follows brightness, battery state and other apps, and has no notification of its own.
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateHeadroom() } }
         timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
         headroomTimer = timer
+    }
+
+    /// Displays differ in refresh rate, colour depth and brightness, even at the same scale.
+    private func screenChanged() {
+        updateDrawableSize()
+        if let rate = window?.screen?.maximumFramesPerSecond, rate > 0 { driver.moved(toRefresh: 1 / Double(rate)) }
+        options.headroom = max(1, window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
     }
 
     private func updateHeadroom() {
@@ -169,6 +190,35 @@ private final class Flag: @unchecked Sendable {
     var value: Bool { get { lock.withLock { stored } } set { lock.withLock { stored = newValue } } }
 }
 
+/// The time between display refreshes, from the times that callbacks aim for.
+struct RefreshEstimate {
+    /// The display cannot go faster than this. With several video windows, macOS sometimes calls
+    /// one on a slow display at the rate of a faster display, while its frames still change only
+    /// as often as its own display can.
+    var shortest = 0.0
+    private var last = 0.0
+    private var gaps: [Double] = []
+
+    init(shortest: Double = 0) { self.shortest = shortest }
+
+    /// Nil until there is enough to go by.
+    mutating func add(_ target: Double) -> Double? {
+        let gap = target - last
+        last = target
+        guard gap > 1.0 / 250, gap < 1.0 / 20 else { return gaps.count < 8 ? nil : value }
+        gaps.append(gap)
+        if gaps.count > 32 { gaps.removeFirst() }
+        return gaps.count < 8 ? nil : value
+    }
+
+    /// Skipped callbacks show up as multiples, so a short gap is the truth. The third shortest,
+    /// because one or two can be off. A changed rate shows once the window has moved past it.
+    private var value: Double {
+        let gap = gaps.sorted()[2]
+        return gap < shortest * 0.9 ? shortest : gap // displays round their rate, so only for real differences
+    }
+}
+
 /// Runs the display link on its own thread. All state below `thread` belongs to that thread.
 private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     private let layer: CAMetalLayer
@@ -189,7 +239,7 @@ private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchec
     var isShowingHDR: Bool { hdr.value }
     private var animating = false
     private var needsRedraw = true
-    private var lastTarget = 0.0
+    private var estimate = RefreshEstimate()
     private var refresh = 1.0 / 60
     private var headroom = 1.0
     private var stopped = false
@@ -251,6 +301,15 @@ private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchec
         }
     }
     func setOptions(_ new: RenderOptions) { perform { [self] in options = new; needsRedraw = true; link?.isPaused = false } }
+    /// The window is on another display, whose shortest refresh is `seconds`.
+    func moved(toRefresh seconds: Double) {
+        perform { [self] in
+            refresh = seconds
+            estimate = RefreshEstimate(shortest: seconds)
+            needsRedraw = true
+            link?.isPaused = false
+        }
+    }
     func setBottomInset(_ new: Int) { perform { [self] in bottomInset = new; needsRedraw = true; link?.isPaused = false } }
     func setPlayer(_ new: Player?) {
         perform { [self] in
@@ -265,10 +324,7 @@ private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchec
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
         guard !suspended else { link.isPaused = true; return }
         let target = update.targetPresentationTimestamp
-        let gap = target - lastTarget
-        // Skipped callbacks show up as multiples, so trust shorter gaps at once and longer ones slowly.
-        if gap > 1.0 / 250 && gap < 1.0 / 20 { refresh = gap < refresh ? gap : refresh + 0.02 * (gap - refresh) }
-        lastTarget = target
+        refresh = estimate.add(target) ?? refresh
 
         var due: VideoFrame?
         if let player {
@@ -321,7 +377,7 @@ private final class DisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchec
             drawable.addPresentedHandler { shown in
                 guard shown.presentedTime > 0 else { return }
                 stats.addPresentation(.init(pts: due.pts, host: shown.presentedTime,
-                                            error: clock.time(atHost: shown.presentedTime) - due.pts))
+                                            error: clock.time(atHost: shown.presentedTime) - due.pts, target: target))
             }
             commands.addCompletedHandler { stats.addRender($0.gpuEndTime - $0.gpuStartTime) }
         }

@@ -134,6 +134,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         pip.duration = { [weak self] in self?.info?.duration ?? 0 }
         pip.onChange = { [weak self] active, problem in
             guard let self else { return }
+            view.burnsSubtitles = active
             if !active { wantsPiP = false }
             if let problem { show(problem) }
         }
@@ -177,7 +178,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     func open(_ urls: [URL]) {
         playlist = Playlist(opening: urls)
         if let url = playlist.current { play(url) }
+        if let each = arguments.each {
+            Timer.scheduledTimer(withTimeInterval: each, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { if let self, let next = self.playlist.next { self.play(next) } }
+            }
+        }
     }
+
+    private var isolation: IsolatedDecoding? { arguments.inProcess ? nil : .bundled }
 
     private func play(_ url: URL) {
         closePlayer()
@@ -185,6 +193,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         var options = Player.Options()
         options.volume = arguments.mute || Settings.muted ? 0 : Float(Settings.volume)
         options.hardwareDecoding = !arguments.softwareDecoding && Settings.hardwareDecoding
+        options.isolation = isolation
         options.audioLanguages = Settings.audioLanguages
         options.subtitleLanguages = Settings.subtitleLanguages
         if keepsRecords, Settings.resume, let position = ResumeStore().position(for: url) {
@@ -243,7 +252,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private func opened(_ url: URL, _ info: MediaInfo) {
         self.info = info
         bar.scrubber.chapters = info.chapters
-        if info.video != nil, url.isFileURL { grabber = FrameGrabber(url: url) }
+        if info.video != nil, url.isFileURL { grabber = FrameGrabber(url: url, isolation: isolation) }
         showControls()
         guard let window, let video = info.video, !window.styleMask.contains(.fullScreen),
               let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
@@ -254,6 +263,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         size = NSSize(width: max(400, size.width * shrink), height: max(225, size.height * shrink))
         window.setContentSize(size)
         window.center()
+        if let index = arguments.screen, NSScreen.screens.indices.contains(index) {
+            let area = NSScreen.screens[index].visibleFrame
+            window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
+        }
     }
 
     private func changed(to state: Player.State) {
@@ -469,6 +482,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         case .subtitleSmaller: Settings.subtitleScale = max(Settings.subtitleScale - 0.1, 0.5)
         case .pictureInPicture: togglePiP()
         case .fill: view.options.placement.fill.toggle()
+        case .crop:
+            let now = Self.crops.firstIndex { $0.shape == view.options.placement.crop } ?? 0
+            let next = Self.crops[(now + 1) % Self.crops.count]
+            view.options.placement.crop = next.shape
+            show(next.shape == nil ? "No crop" : "Crop to \(next.name)")
         case .resetZoom: view.options.placement = Placement()
         case .adjustments: showAdjustments()
         case .loadShader: chooseShader()
@@ -623,6 +641,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         menu.addItem(item)
     }
 
+    /// Picture shapes that films are commonly made in.
+    static let crops: [(name: String, shape: Double?)] = [
+        ("none", nil), ("16:9", 16.0 / 9), ("1.85:1", 1.85), ("2:1", 2), ("2.35:1", 2.35), ("2.39:1", 2.39), ("4:3", 4.0 / 3),
+    ]
+
     @objc private func performAction(_ sender: NSMenuItem) { (sender.representedObject as? Action)?.body(self) }
 
     /// The track lists at the end of the Audio and Subtitles menus.
@@ -715,29 +738,29 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
                     "p50": at(0.5), "p95": at(0.95), "max": sorted[sorted.count - 1]]
         }
         let shown = player.stats.presentations
-        var usage = rusage_info_v6()
-        _ = withUnsafeMutablePointer(to: &usage) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0) }
-        }
-        var own = rusage()
-        getrusage(RUSAGE_SELF, &own)
-        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
+        // Ours and the decoder's, without the GPU, the media engine and the window server.
+        let decoder = player.decoderProcess
+        let usage = [getpid(), decoder ?? 0].filter { $0 > 0 }.map(Self.usage)
         let report: [String: Any] = [
             "file": player.url.lastPathComponent,
             "state": "\(player.currentState)",
             "windowVisible": window?.occlusionState.contains(.visible) ?? false,
             "clock": { let t = player.clock.time(); return t.isFinite ? t : -1 }() as Double,
             "presented": shown.count,
-            "presentations": ["pts": shown.map(\.pts), "host": shown.map(\.host)],
+            "presentations": ["pts": shown.map(\.pts), "host": shown.map(\.host), "target": shown.map(\.target)],
             "hardware": player.stats.isHardware,
-            "cpuSeconds": seconds(own.ru_utime) + seconds(own.ru_stime),
-            "cpuEnergyJoules": Double(usage.ri_energy_nj) / 1e9, // ours only: no GPU, media engine or window server
+            "cpuSeconds": usage.map(\.seconds).reduce(0, +),
+            "cpuEnergyJoules": usage.map(\.joules).reduce(0, +),
+            "cpuInstructions": usage.map(\.instructions).reduce(0, +),
+            "decoderProcess": Int(decoder ?? 0),
             "direct": view.isDirect,
             "directFrames": view.directStatistics.frames,
             "directClockErrorMs": view.directStatistics.worstClockError * 1000,
             "dropped": player.stats.dropped,
             "hidden": player.frames.staleCount,
             "judderPercent": player.stats.judder * 100,
+            "plannedJudderPercent": player.stats.plannedJudder * 100,
+            "lateMs": summary(shown.map { $0.host - $0.target }),
             "refreshHz": 1 / player.stats.refresh,
             "underrunFrames": player.underrunFrames,
             "avErrorMs": summary(shown.map(\.error)),
@@ -746,5 +769,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             "gpuMs": summary(player.stats.renderTimes),
         ]
         return try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    private static func usage(of process: pid_t) -> (seconds: Double, joules: Double, instructions: Double) {
+        var usage = rusage_info_v6(), units = mach_timebase_info_data_t()
+        mach_timebase_info(&units)
+        _ = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(process, RUSAGE_INFO_V6, $0) }
+        }
+        let ticks = Double(usage.ri_user_time + usage.ri_system_time)
+        return (ticks * Double(units.numer) / Double(units.denom) / 1e9, Double(usage.ri_energy_nj) / 1e9, Double(usage.ri_instructions))
     }
 }

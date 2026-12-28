@@ -2,7 +2,7 @@ import CAss
 import CFFmpeg
 import Foundation
 
-public struct SubtitleTrack: Sendable, Equatable, Identifiable {
+public struct SubtitleTrack: Sendable, Equatable, Identifiable, Codable {
     /// The stream index, or 1000 and up for separate files.
     public let id: Int32
     public let codec: String
@@ -12,10 +12,10 @@ public struct SubtitleTrack: Sendable, Equatable, Identifiable {
     public let isForced: Bool
     /// Pictures (Blu-ray, DVD) instead of text: they cannot be restyled.
     public let isBitmap: Bool
-    public let file: URL?
+    public internal(set) var file: URL?
 }
 
-public struct SubtitleStyle: Equatable, Sendable {
+public struct SubtitleStyle: Equatable, Sendable, Codable {
     /// Seconds; positive values show subtitles later.
     public var delay = 0.0
     public var scale = 1.0
@@ -28,7 +28,7 @@ public struct SubtitleStyle: Equatable, Sendable {
 }
 
 /// Where the picture is, in view pixels. It can stick out of the view when zoomed.
-public struct SubtitleGeometry: Equatable, Sendable {
+public struct SubtitleGeometry: Equatable, Sendable, Codable {
     public var viewWidth, viewHeight: Int
     public var videoX, videoY, videoWidth, videoHeight: Int
     /// Size of the video in its own pixels, as displayed.
@@ -95,6 +95,7 @@ public final class SubtitleStore: @unchecked Sendable {
         /// Text subtitles.
         var script: UnsafeMutablePointer<ASS_Track>?
         var hasOwnStyles = false
+        var emoji = EmojiTable()
         var seen = Set<Int>()
         /// Bitmap subtitles: packets are kept and decoded only around the current time.
         var packets: [(time: Double, packet: Packet)] = []
@@ -138,8 +139,12 @@ public final class SubtitleStore: @unchecked Sendable {
     private var lastCue: (start: Double, geometry: SubtitleGeometry, revision: Int, image: SubtitleImage?)?
     private var configured: (geometry: SubtitleGeometry, revision: Int)?
 
-    init() {
-        library = xmc_ass_library_create()
+    /// Set when a sandboxed service has the subtitles and draws them; this is then only a front.
+    let remote: RemoteSubtitles?
+
+    init(remote: RemoteSubtitles? = nil) {
+        self.remote = remote
+        library = remote == nil ? xmc_ass_library_create() : nil
         if let library { ass_set_extract_fonts(library, 1) }
     }
 
@@ -152,12 +157,16 @@ public final class SubtitleStore: @unchecked Sendable {
 
     // MARK: Tracks
 
-    public var tracks: [SubtitleTrack] { lock.withLock { entries.map(\.track) } }
-    public var selectedTrack: SubtitleTrack? { lock.withLock { selected?.track } }
+    public var tracks: [SubtitleTrack] { remote?.tracks ?? lock.withLock { entries.map(\.track) } }
+    public var selectedTrack: SubtitleTrack? {
+        if let remote { return remote.selectedTrack }
+        return lock.withLock { selected?.track }
+    }
 
     public var style: SubtitleStyle {
-        get { lock.withLock { currentStyle } }
+        get { remote?.style ?? lock.withLock { currentStyle } }
         set {
+            if let remote { return remote.style = newValue }
             lock.withLock {
                 currentStyle = newValue
                 entries.forEach(applyFont)
@@ -168,6 +177,7 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// nil turns subtitles off.
     func select(_ id: Int32?) {
+        if let remote { return remote.select(id) }
         lock.withLock {
             selected = entries.first { $0.track.id == id }
             changed()
@@ -195,6 +205,7 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// Read a whole subtitle file. Returns the first new track.
     func load(file url: URL, language: String?) throws -> SubtitleTrack {
+        if let remote { return try remote.load(url, language) }
         var ctx: UnsafeMutablePointer<AVFormatContext>?
         var options: OpaquePointer?
         defer { av_dict_free(&options) }
@@ -350,17 +361,29 @@ public final class SubtitleStore: @unchecked Sendable {
                 var hasher = Hasher()
                 hasher.combine(content); hasher.combine(from); hasher.combine(lasts)
                 guard entry.seen.insert(hasher.finalize()).inserted else { continue }
-                var line = Array(("\(entry.seen.count)" + content).utf8CString)
+                var line = Array(("\(entry.seen.count)" + Self.markEmoji(content, entry, script)).utf8CString)
                 ass_process_chunk(script, &line, Int32(line.count - 1), Int64(from), Int64(lasts))
             }
         }
+    }
+
+    /// `content` is ",Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text".
+    private static func markEmoji(_ content: Substring, _ entry: Entry, _ script: UnsafeMutablePointer<ASS_Track>) -> String {
+        let fields = content.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)
+        guard fields.count == 9 else { return String(content) }
+        var hasBox = false
+        for i in 0..<Int(script.pointee.n_styles) where script.pointee.styles[i].Name.map({ String(cString: $0) == fields[2] }) == true {
+            hasBox = script.pointee.styles[i].BorderStyle >= 3
+        }
+        return fields[..<8].joined(separator: ",") + "," + entry.emoji.replace(in: fields[8], hasBox: hasBox)
     }
 
     // MARK: Drawing
 
     /// The picture for the video frame at `time`, or nil when there is nothing to show.
     public func image(at time: Double, _ geometry: SubtitleGeometry) -> SubtitleImage? {
-        lock.withLock {
+        if let remote { return remote.image(at: time, geometry) }
+        return lock.withLock {
             guard let entry = selected, geometry.viewWidth > 0, geometry.viewHeight > 0 else { return nil }
             let at = time - currentStyle.delay
             let key = Key(milliseconds: Int64((at * 1000).rounded()), geometry: geometry, revision: revision)
@@ -374,6 +397,7 @@ public final class SubtitleStore: @unchecked Sendable {
 
     /// Draw a coming picture ahead of time, off the display thread.
     public func prepare(_ time: Double, _ geometry: SubtitleGeometry) {
+        if let remote { return remote.prepare(time, geometry) }
         guard selectedTrack != nil else { return }
         prefetch.async { [weak self] in _ = self?.image(at: time, geometry) }
     }
@@ -406,8 +430,15 @@ public final class SubtitleStore: @unchecked Sendable {
         var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
         lastText = nil
         if xmc_ass_bounds(images, &x, &y, &w, &h) != 0 {
+            let places = entry.emoji.places(in: images)
+            // A square that was cut off or turned can be smaller than its emoji.
+            var area = CGRect(x: Int(x), y: Int(y), width: Int(w), height: Int(h))
+            for place in places { area = area.union(EmojiTable.frame(place).insetBy(dx: -1, dy: -1)) }
+            area = area.integral
+            (x, y, w, h) = (Int32(area.minX), Int32(area.minY), Int32(area.width), Int32(area.height))
             var pixels = [UInt8](repeating: 0, count: Int(w) * Int(h) * 4)
-            xmc_ass_blend(images, &pixels, w * 4, x, y)
+            xmc_ass_blend(images, &pixels, w * 4, x, y, EmojiTable.marker, places.isEmpty ? 0 : EmojiTable.mask)
+            entry.emoji.draw(places, &pixels, x: Int(x), y: Int(y), width: Int(w), height: Int(h))
             lastText = SubtitleImage(pixels: pixels, width: Int(w), height: Int(h), x: Double(x), y: Double(y),
                                      displayWidth: Double(w), displayHeight: Double(h))
         }

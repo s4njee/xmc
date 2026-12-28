@@ -7,11 +7,21 @@ public final class FrameGrabber: @unchecked Sendable {
     private let queue = DispatchQueue(label: "xmc.grabber", qos: .userInitiated)
     private let lock = NSLock()
     private var wanted = 0
-    private let url: URL
+    private let source: MediaSource
+    private let remote: RemotePreviews?
     private var opened: (file: MediaFile, video: VideoDecoder)?
     private var failed = false
 
-    public init(url: URL) { self.url = url }
+    /// `isolation` as in `Player.Options`; only for local files.
+    public init(url: URL, isolation: IsolatedDecoding? = nil) {
+        source = MediaSource(url: url)
+        remote = isolation.map { RemotePreviews(url, $0) }
+    }
+
+    init(_ source: MediaSource) {
+        self.source = source
+        remote = nil
+    }
 
     /// Calls back on a private queue with the keyframe at or before `time`. A newer request
     /// replaces one that has not started, whose callback is then never called.
@@ -27,9 +37,10 @@ public final class FrameGrabber: @unchecked Sendable {
     public func cancel() { lock.withLock { wanted += 1 } }
 
     func grab(_ time: Double) -> VideoFrame? {
+        if let remote { return remote.grab(time) }
         if opened == nil && !failed {
             failed = true // until proven otherwise; do not try again on every mouse move
-            guard let file = try? MediaFile(url: url), let stream = file.videoStream, let info = file.info.video,
+            guard let file = try? MediaFile(source), let stream = file.videoStream, let info = file.info.video,
                   let video = try? VideoDecoder(stream: stream, startTime: file.startTime, info: info) else { return nil }
             file.keepOnlyVideo()
             opened = (file, video)

@@ -62,6 +62,90 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    /// For Picture in Picture, subtitles go into the frames. Everything around them must stay.
+    func testBurningASubtitleIntoAFrame() throws {
+        let sdr = ColorInfo(matrix: .bt709, primaries: .bt709, transfer: .sdr, bitDepth: 8), sd = ColorInfo(matrix: .bt601, primaries: .bt601, transfer: .sdr, bitDepth: 8)
+        let pq = ColorInfo(matrix: .bt2020, primaries: .bt2020, transfer: .pq, bitDepth: 10), hlg = ColorInfo(matrix: .bt2020, primaries: .bt2020, transfer: .hlg, bitDepth: 10)
+        let small = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, deep = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        // White on HDR video is 203 nits: 58% in PQ and 75% in HLG.
+        for (name, color, format, aspect, white) in [("SDR", sdr, small, 1.0, 1.0), ("DVD", sd, small, 2.0, 1.0), ("HDR", pq, deep, 1.0, 0.5807), ("HLG", hlg, deep, 1.0, 0.75)] {
+            let unit = color.bitDepth == 10 ? 4 : 1
+            let made = try makeFrame(color, format: format, width: 64, height: 32) { c, x, y in [40 + x * 2 + y, 100 + x, 150 - y][c] * unit }
+            let frame = VideoFrame(pixelBuffer: made.pixelBuffer, pts: 0, duration: 1, color: color, pixelAspect: aspect)
+            XCTAssertEqual(SubtitleBurner.geometry(frame).viewWidth, Int(64 * aspect), name)
+            // White at half strength on the left and full on the right: 16x8 of the frame's pixels, at (24, 16).
+            var pixels = [UInt8](repeating: 255, count: 16 * 8 * 4)
+            for i in 0..<16 * 8 where i % 16 < 8 { for c in 0..<4 { pixels[i * 4 + c] = 128 } }
+            let image = SubtitleImage(pixels: pixels, width: 16, height: 8, x: 24 * aspect, y: 16, displayWidth: 16 * aspect, displayHeight: 8)
+            let before = [codes(frame.pixelBuffer, 0, color.bitDepth), codes(frame.pixelBuffer, 1, color.bitDepth)]
+            let result = try XCTUnwrap(SubtitleBurner().burn(image, into: frame), name)
+            XCTAssertEqual(CVPixelBufferGetPixelFormatType(result), format, name)
+            XCTAssertEqual(codes(frame.pixelBuffer, 0, color.bitDepth), before[0], "\(name): the original changed")
+            for plane in 0..<2 {
+                let after = codes(result, plane, color.bitDepth), step = plane + 1
+                let level: Double = plane == 0 ? 16 + 219 * white : 128
+                let wanted: Double = level * Double(unit)
+                for y in 0..<32 / step { for x in 0..<64 / step { for c in 0..<step {
+                    let old = Double(before[plane][y][x * step + c]), new = Double(after[y][x * step + c])
+                    let inside: Bool = (24..<40).contains(x * step) && (16..<24).contains(y * step)
+                    let covered: Double = !inside ? 0 : x * step < 32 ? 128.0 / 255 : 1
+                    let expected: Double = old * (1 - covered) + wanted * covered
+                    XCTAssertEqual(new, expected, accuracy: covered == 0 ? 0 : Double(unit), "\(name) plane \(plane) at \(x), \(y)")
+                } } }
+            }
+        }
+        // A red one, at an odd place that sticks out of the picture.
+        let frame = try makeFrame(sdr, format: small, width: 64, height: 32) { c, _, _ in c == 0 ? 60 : 128 }
+        let redPixels: [UInt8] = (0..<400).map { $0 % 4 < 2 ? 0 : 255 }
+        let red = SubtitleImage(pixels: redPixels, width: 10, height: 10, x: 57, y: 25, displayWidth: 10, displayHeight: 10)
+        let result = try XCTUnwrap(SubtitleBurner().burn(red, into: frame))
+        XCTAssertEqual(codes(result, 0, 8)[28][60], 63, accuracy: 1) // 16 + 219 * 0.2126
+        XCTAssertEqual(codes(result, 1, 8)[14][60], 102, accuracy: 1)
+        XCTAssertEqual(codes(result, 1, 8)[14][61], 240, accuracy: 1)
+        XCTAssertEqual(codes(result, 0, 8)[24][60], 60)
+        XCTAssertEqual(codes(result, 0, 8)[28][56], 60)
+    }
+
+    /// 4K HDR at 60 fps leaves 16 ms for a frame. Needs `swift test -c release -Xswiftc -enable-testing`.
+    func testBurningIsFastEnoughFor4K() throws {
+        #if DEBUG
+        throw XCTSkip("only an optimised build says anything about speed")
+        #else
+        let color = ColorInfo(matrix: .bt2020, primaries: .bt2020, transfer: .pq, bitDepth: 10)
+        let frame = try makeFrame(color, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, width: 3840, height: 2160) { c, x, _ in c == 0 ? 200 + x % 500 : 512 }
+        // Two long lines: a third of it covered.
+        var pixels = [UInt8](repeating: 0, count: 3000 * 400 * 4)
+        for i in stride(from: 0, to: 3000 * 400, by: 3) {
+            let grey = UInt8(i % 256)
+            for c in 0..<4 { pixels[i * 4 + c] = grey }
+        }
+        let burner = SubtitleBurner()
+        var times: [Double] = []
+        for _ in 0..<3 {
+            let image = SubtitleImage(pixels: pixels, width: 3000, height: 400, x: 420, y: 1700, displayWidth: 3000, displayHeight: 400)
+            for _ in 0..<20 {
+                let start = CFAbsoluteTimeGetCurrent()
+                XCTAssertNotNil(burner.burn(image, into: frame))
+                times.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            }
+        }
+        let new = stride(from: 0, to: 60, by: 20).map { times[$0] }.max()!, usual = times.sorted()[30]
+        print(String(format: "BURN 4K: %.1f ms a frame, %.1f ms for a new subtitle", usual, new))
+        XCTAssertLessThan(usual, 12)
+        #endif
+    }
+
+    private func codes(_ buffer: CVPixelBuffer, _ plane: Int, _ depth: Int) -> [[Int]] {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane)!, stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+        return (0..<CVPixelBufferGetHeightOfPlane(buffer, plane)).map { y in
+            (0..<CVPixelBufferGetWidthOfPlane(buffer, plane) * (plane + 1)).map { x in
+                depth > 8 ? Int(base.load(fromByteOffset: y * stride + x * 2, as: UInt16.self)) >> (16 - depth) : Int(base.load(fromByteOffset: y * stride + x, as: UInt8.self))
+            }
+        }
+    }
+
     func testAdjustments() throws {
         let color = ColorInfo(matrix: .bt709, primaries: .bt709, transfer: .sdr, bitDepth: 8)
         let codes = [100, 110, 150]
@@ -169,6 +253,70 @@ final class RendererTests: XCTestCase {
         options.placement.fill = true
         let pixel = try render(frame, options: options)
         for x in [1, 8, 14] { XCTAssertEqual(pixel(x, 1).x, 1023 * 110 / 219, accuracy: 12, "only the middle is visible") }
+    }
+
+    /// A film with black bars in the picture: cropping removes them, turned video included.
+    func testCropRemovesBarsInThePicture() throws {
+        var placement = Placement()
+        placement.crop = 2
+        let wide = try XCTUnwrap(placement.layout(pictureWidth: 1600, pictureHeight: 1000, viewWidth: 800, viewHeight: 400))
+        XCTAssertEqual([wide.x, wide.y, wide.width, wide.height], [0, 0, 800, 400])
+        XCTAssertEqual([wide.cropX, wide.cropWidth], [0, 1])
+        XCTAssertEqual(wide.cropY, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(wide.cropHeight, 0.8, accuracy: 1e-9)
+        placement.crop = 1 // narrower than the picture: the sides go
+        let narrow = try XCTUnwrap(placement.layout(pictureWidth: 1600, pictureHeight: 1000, viewWidth: 800, viewHeight: 400))
+        XCTAssertEqual(narrow.width, 400)
+        XCTAssertEqual(narrow.cropWidth, 0.625, accuracy: 1e-9)
+        placement.zoom = 2
+        let zoomed = try XCTUnwrap(placement.layout(pictureWidth: 1600, pictureHeight: 1000, viewWidth: 800, viewHeight: 400))
+        XCTAssertEqual(zoomed.cropX + zoomed.cropWidth / 2, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(zoomed.cropHeight, 0.5, accuracy: 1e-9)
+
+        let frame = try makeFrame(ColorInfo(), format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, width: 32, height: 32) { plane, _, y in
+            plane > 0 ? 128 : y < 8 || y >= 24 ? 16 : 126 // black bars, grey middle
+        }
+        var options = RenderOptions()
+        options.placement.crop = 2
+        let pixel = try render(frame, width: 32, height: 16, options: options)
+        for y in [1, 8, 14] { XCTAssertEqual(pixel(16, y).x, 1023 * 110 / 219, accuracy: 12, "row \(y) shows the middle") }
+    }
+
+    /// What the decoder wrote is what the GPU reads: the same memory, on every plane.
+    func testDecodedPicturesReachTheGPUWithoutACopy() throws {
+        let media = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("samples/media")
+        let renderer = try VideoRenderer(device: try XCTUnwrap(MTLCreateSystemDefaultDevice()))
+        for (name, formats) in [("h264_aac_24.mp4", [MTLPixelFormat.r8Unorm, .rg8Unorm]), ("hevc10_eac3_60.mkv", [.r16Unorm, .rg16Unorm])] {
+            let url = media.appendingPathComponent(name)
+            try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "run scripts/make-samples.sh")
+            let frame = try XCTUnwrap(FrameGrabber(url: url).grab(1))
+            let surface = try XCTUnwrap(CVPixelBufferGetIOSurface(frame.pixelBuffer)?.takeUnretainedValue(), name)
+            for (plane, format) in formats.enumerated() {
+                let texture = try XCTUnwrap(renderer.texture(frame.pixelBuffer, format, plane: plane).flatMap(CVMetalTextureGetTexture))
+                XCTAssertEqual(texture.iosurface.map(IOSurfaceGetID), IOSurfaceGetID(surface), "\(name), plane \(plane)")
+                XCTAssertEqual(texture.iosurfacePlane, plane)
+            }
+        }
+    }
+
+    func testRefreshEstimateFollowsTheDisplay() throws {
+        var estimate = RefreshEstimate(), time = 100.0
+        func run(_ hz: Double, _ callbacks: Int, skipping every: Int = .max) -> Double? {
+            var last: Double?
+            for i in 1...callbacks { time += (i % every == 0 ? 2 : 1) / hz; last = estimate.add(time) }
+            return last.map { 1 / $0 }
+        }
+        XCTAssertNil(run(165, 5), "too early to tell")
+        XCTAssertEqual(try XCTUnwrap(run(165, 20)), 165, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(run(60, 32)), 60, accuracy: 0.1, "a slower display, within half a second")
+        XCTAssertEqual(try XCTUnwrap(run(60, 60, skipping: 2)), 60, accuracy: 0.1, "every second callback late")
+        time += 30 // paused
+        XCTAssertEqual(try XCTUnwrap(run(120, 40)), 120, accuracy: 0.1)
+        estimate = RefreshEstimate(shortest: 1.0 / 60)
+        XCTAssertEqual(try XCTUnwrap(run(165, 40)), 60, accuracy: 0.1, "called at another display's rate")
+        XCTAssertEqual(try XCTUnwrap(run(59.94, 40)), 59.94, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(run(48, 40)), 48, accuracy: 0.1, "variable refresh rates go lower")
     }
 
     /// Contrast of a fine stripe pattern after halving its size, relative to the original.

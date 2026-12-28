@@ -52,14 +52,14 @@ A dash means that we did not check it. Sources: [IINA's README](https://github.c
 - **Two ways to the screen, switched live.** On battery, frames go straight to macOS's own video
   layer. As soon as you zoom, adjust the picture or load a shader, xmc's Metal renderer takes over
   without a gap in the picture or sound.
-- **Less CPU work.** With hardware decoding, xmc needed about a third of the CPU instructions of mpv,
+- **Less CPU work.** With hardware decoding, xmc needed about half the CPU instructions of mpv,
   the engine inside IINA, on the same clips:
 
   | Clip, about 9 seconds | xmc, saving energy | xmc, Metal | mpv 0.42 |
   |---|---|---|---|
-  | 4K24 HEVC, HDR | 2.4 billion | 2.8 billion | 8.2 billion |
-  | 4K60 HEVC 10-bit | 3.0 billion | 3.4 billion | 7.8 billion |
-  | 1080p24 H.264 | 2.0 billion | 2.3 billion | 6.0 billion |
+  | 4K24 HEVC, HDR | 3.2 billion | 3.6 billion | 7.3 billion |
+  | 4K60 HEVC 10-bit | 4.2 billion | 4.3 billion | 7.5 billion |
+  | 1080p24 H.264 | 2.7 billion | 2.8 billion | 5.8 billion |
 
   This is one M1 Max and CPU work only: not battery life. IINA and VLC
   themselves were not measured. Method and limits: [scorecard](docs/scorecard.md).
@@ -67,6 +67,9 @@ A dash means that we did not check it. Sources: [IINA's README](https://github.c
   smoothed audio clock, and the statistics overlay shows the judder that is left.
 - **HDR handled in one place.** PQ, HLG and Dolby Vision profile 5 are converted to light and rolled
   off to the brightness the display has at that moment, also on SDR displays.
+- **Files are kept at a distance.** Media files come from strangers. xmc reads and decodes them in a
+  [sandboxed process](docs/decisions.md) that sees only the open file and has no network. If a file
+  crashes it, playback continues after a moment.
 - **Checked against the maths.** Colour conversion, scaling, tone mapping and seeking are tested
   against reference formulas and exact frame times, not only by eye.
 
@@ -79,11 +82,12 @@ A dash means that we did not check it. Sources: [IINA's README](https://github.c
 
 - **Formats:** what FFmpeg reads, including MKV, MP4, WebM, MPEG-TS, AVI, H.264, HEVC, VP9, AV1 and
   ProRes. VideoToolbox decodes in hardware, with automatic fallback to software.
-- **Picture:** Lanczos, bicubic or bilinear scaling, dithering, deinterlacing, rotation, zoom,
+- **Picture:** Lanczos, bicubic or bilinear scaling, dithering, deinterlacing, rotation, zoom, crop,
   picture adjustments remembered per file, and [your own Metal shaders](shaders/sharpen.metal).
 - **HDR:** HDR10, HLG, and Dolby Vision profile 5. Profile 8 plays its HDR10 base layer.
 - **Sound:** up to 7.1, 0.25× to 4× speed with natural pitch, track switching, delay.
-- **Subtitles:** SRT, WebVTT, ASS, PGS and VobSub, embedded or next to the file.
+- **Subtitles:** SRT, WebVTT, ASS, PGS and VobSub, embedded or next to the file, with colour emoji,
+  also in the Picture in Picture window.
 - **Network:** HTTP(S) files and HLS, with buffering and reconnecting.
 - **Mac:** Picture in Picture, Now Playing and media keys, full screen, seek previews, chapters,
   resume, and playlists from a folder.
@@ -91,9 +95,8 @@ A dash means that we did not check it. Sources: [IINA's README](https://github.c
 ### Known limits
 
 - HDR has been verified by calculation, not yet on an HDR display.
-- Emoji in subtitles show as boxes. Subtitles do not appear in the Picture in Picture window.
 - No Dolby Digital or DTS passthrough to a receiver.
-- Files are decoded inside the app, not yet in a [separate sandboxed process](docs/decisions.md).
+- `.m3u8` playlists saved on the Mac don't open; streaming them from their address works.
 
 ## Build
 
@@ -139,6 +142,7 @@ All of them can be changed in Settings.
 | ⇞ ⇟ | Previous or next chapter | `g` `h` | Subtitles earlier or later |
 | ⌘← ⌘→ | Previous or next file | `j` `k` | Audio earlier or later |
 | ↑ ↓ `m` | Volume, mute | ⇧⌘S | Screenshot |
+| `c` | Next crop shape | ⌘0 | Reset zoom and crop |
 
 On a trackpad, swipe sideways to seek, up and down for the volume, and pinch to zoom.
 
@@ -151,6 +155,7 @@ On a trackpad, swipe sideways to seek, up and down for the volume, and pinch to 
 | `XMCApp` | Window, controls, menus, settings, command line |
 | `XMCEmbed`, `CXMC` | C interface for other programs |
 | `CFFmpeg`, `CAss`, `CAudioRing` | Small C layers over FFmpeg and libass, and the lock-free audio buffer |
+| `XMCDecoder` | The sandboxed service in which the app runs `XMCCore`'s demuxing, decoding and subtitles |
 | `XMCFuzz` | Feeds damaged files to the demuxer and decoders |
 
 More: [plan and status](plan.md) · [decisions](docs/decisions.md) · [embedding](docs/api.md) ·

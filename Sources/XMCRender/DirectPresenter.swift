@@ -4,7 +4,8 @@ import QuartzCore
 import XMCCore
 
 /// The low-power path: hands decoded frames to the system's own video layer, which can scale and
-/// convert them without the GPU. Subtitles go into a separate layer on top.
+/// convert them without the GPU. Subtitles go into a separate layer on top, or into the frames
+/// themselves for Picture in Picture.
 ///
 /// Frames stay in the player's queue until they are due, so stepping and seeking work the same
 /// way as on the Metal path; the layer just gets them early.
@@ -24,13 +25,18 @@ final class DirectPresenter: @unchecked Sendable {
     private var geometry: ((VideoFrame) -> SubtitleGeometry?)?
     private var subtitle: SubtitleImage?
     private var scale = 2.0
+    private var burner: SubtitleBurner?
+    private var burnt: (pts: Double, image: SubtitleImage?)? // what the picture on screen has in it, while paused
 
     private let lock = NSLock()
     private var shown: VideoFrame?
-    private var count = 0, worst = 0.0
+    private var count = 0, worst = 0.0, burntCount = 0
     var currentFrame: VideoFrame? { lock.withLock { shown } }
     /// Frames handed over, and how far the layer's clock was off at worst.
     var statistics: (frames: Int, worstClockError: Double) { lock.withLock { (count, worst) } }
+
+    /// Frames that were given a subtitle of their own.
+    var burntFrames: Int { lock.withLock { burntCount } }
 
     init() {
         var made: CMTimebase?
@@ -56,7 +62,7 @@ final class DirectPresenter: @unchecked Sendable {
             self.player = player
             (generation, enqueuedUpTo) = (player.frames.currentGeneration, -.infinity)
             layer.flush()
-            if let current, let sample = sample(current) {
+            if let current, let sample = sample(current, player) {
                 layer.enqueue(sample)
                 enqueuedUpTo = current.pts
             }
@@ -78,6 +84,8 @@ final class DirectPresenter: @unchecked Sendable {
             player = nil
             geometry = nil
             subtitle = nil
+            burner = nil
+            burnt = nil
             CMTimebaseSetRate(timebase, rate: 0)
             rate = 0
             return lock.withLock { let last = shown; shown = nil; return last }
@@ -95,6 +103,27 @@ final class DirectPresenter: @unchecked Sendable {
         }
     }
 
+    /// Put subtitles into the frames instead of on top.
+    func setBurning(_ on: Bool) {
+        queue.async { [weak self] in
+            guard let self, on != (burner != nil), player != nil else { return }
+            burner = on ? SubtitleBurner() : nil
+            subtitle = nil
+            burnt = nil
+            if on { hideSubtitle() }
+            if player?.clock.rate == 0 { showAgain() }
+            tick()
+        }
+    }
+
+    /// Hand the picture on screen over once more, because it should look different now.
+    private func showAgain() {
+        guard let player, let frame = currentFrame, let sample = sample(frame, player) else { return }
+        layer.flush()
+        layer.enqueue(sample)
+        enqueuedUpTo = frame.pts
+    }
+
     private func tick() {
         guard let player else { return }
         if layer.status == .failed { layer.flush(); (generation, enqueuedUpTo) = (-1, -.infinity) }
@@ -109,14 +138,24 @@ final class DirectPresenter: @unchecked Sendable {
         // Not asking isReadyForMoreMediaData: that is about memory, and our queue is short already.
         let now = player.clock.time()
         for frame in player.frames.upcoming(after: enqueuedUpTo) {
-            guard let sample = sample(frame) else { continue }
+            guard let sample = sample(frame, player) else { continue }
             layer.enqueue(sample)
             if frame.pts + frame.duration < now { player.stats.addDropped(1) } // too late to be seen
             enqueuedUpTo = frame.pts
             lock.withLock { count += 1 }
         }
         if let due = player.frames.dequeue(at: player.clock.time()) { lock.withLock { shown = due.frame } }
-        if let frame = currentFrame { showSubtitle(frame, player) }
+        guard let frame = currentFrame else { return }
+        guard burner != nil else { return showSubtitle(frame, player) }
+        // While paused, a newly chosen track or style has to reach the picture that is there.
+        if player.clock.rate == 0, burnt?.pts != frame.pts || !Self.same(burnt?.image, player.subtitles.image(at: frame.pts, SubtitleBurner.geometry(frame))) {
+            showAgain()
+            burnt = (frame.pts, player.subtitles.image(at: frame.pts, SubtitleBurner.geometry(frame)))
+        }
+    }
+
+    private static func same(_ a: SubtitleImage?, _ b: SubtitleImage?) -> Bool {
+        a === b || (a != nil && b != nil && a!.x == b!.x && a!.y == b!.y && a!.pixels == b!.pixels)
     }
 
     /// Keep the layer's clock on the player's, which follows the audio device.
@@ -135,9 +174,13 @@ final class DirectPresenter: @unchecked Sendable {
                                        immediateSourceTime: CMTime(seconds: host, preferredTimescale: 1_000_000_000))
     }
 
-    private func sample(_ frame: VideoFrame) -> CMSampleBuffer? {
-        let buffer = frame.pixelBuffer
+    private func sample(_ frame: VideoFrame, _ player: Player) -> CMSampleBuffer? {
+        var buffer = frame.pixelBuffer
         Self.tag(buffer, frame)
+        if let burner, let image = player.subtitles.image(at: frame.pts, SubtitleBurner.geometry(frame)), let copy = burner.burn(image, into: frame) {
+            buffer = copy
+            lock.withLock { burntCount += 1 }
+        }
         if format == nil || !CMVideoFormatDescriptionMatchesImageBuffer(format!, imageBuffer: buffer) {
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &format)
         }
@@ -174,6 +217,14 @@ final class DirectPresenter: @unchecked Sendable {
             set(kCVImageBufferPixelAspectRatioKey, [kCVImageBufferPixelAspectRatioHorizontalSpacingKey: Int((frame.pixelAspect * 10_000).rounded()),
                                                     kCVImageBufferPixelAspectRatioVerticalSpacingKey: 10_000] as CFDictionary)
         }
+    }
+
+    private func hideSubtitle() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        subtitleLayer.isHidden = true
+        CATransaction.commit()
+        CATransaction.flush()
     }
 
     private func showSubtitle(_ frame: VideoFrame, _ player: Player) {

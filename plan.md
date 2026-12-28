@@ -68,25 +68,26 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 |---|---|
 | E0.1 to E0.4, E0.6 | Done. A Swift package plus `scripts/build-app.sh`, not an Xcode project. dav1d and libass come from Homebrew and need macOS 26, so a macOS 14 release needs them built from source |
 | E0.5 CI | Runs the tests that need no display or sound device. Open: blocking merges, a repository setting |
-| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film at 4x speed grew memory by 3 MB. Its worst picture came 1.2 s late, cause unknown: a second run of 4 minutes had none over 40 ms. Open: 2 hours at normal speed, looking for that delay; CPU use against QuickTime |
+| E1.1 to E1.5 | Done and tested, including hardware failing mid-file. M1 Max has no AV1 hardware, so AV1 uses dav1d. A 2-hour film (640×360, volume at zero, pictures taken on time but not drawn) at normal speed grew memory by 3 MB, and none of its 172,560 pictures was more than 31 ms late. At 4x speed memory also grew by 3 MB. In the first of two such runs one picture came 1.2 s late, on a heavily loaded Mac; in the second none of 155,950 was over 0.1 s late. 4K HEVC 10-bit takes less CPU than the system's own player, see the [scorecard](docs/scorecard.md) |
 | E1.6 | Decided: keep our own clock |
 | E1.7 to E1.11 | Done and tested |
-| E2.1 to E2.10 | Done; colours, scaling and dithering tested against reference values. Open: moving between displays, 120 Hz, a 10-minute pacing run, a user interface for crop, an Instruments check for copies |
+| E2.1 to E2.10 | Done; colours, scaling and dithering tested against reference values. Moving between a 165 Hz and a 60 Hz display is tested, and that decoded pictures share their memory with the GPU. Ten minutes of 24 fps on the 165 Hz display: no frame dropped, but on this busy Mac about one in five changed a refresh (6 ms) early or late, although the planned times were even. On the 60 Hz display 0.1% were uneven. Open: the 165 Hz run on an idle Mac |
 | E3.1 to E3.7 | Done; tone mapping, HLG and Dolby Vision profile 5 tested by calculation, profile 8.1 on a real film. Open: every check on an HDR display, and a real profile 5 file |
-| E4.1, E4.2, E4.5, E4.7 | Done and tested, without an underrun in a 2-hour film at 4x speed. Open: the same at normal speed |
+| E4.1, E4.2, E4.5, E4.7 | Done and tested, without an underrun in a 2-hour film, at normal speed and at 4x |
 | E4.3, E4.4 | Tested with a simulated device change. Open: real headphones and AirPods |
 | E4.6 | 5.1 and 7.1 output tested offline. Open: a real receiver. Bitstream passthrough is not written |
 | E5.1 to E5.3, E5.6 | Done and tested. Rotated and Dolby Vision profile 5 video always uses the Metal path |
 | E5.4, E5.5 | `scripts/energy.sh` is written, never run: it needs an administrator password and an idle Mac |
-| E6.1 to E6.4, E6.6, E6.7 | Done and tested. A subtitle that began before the keyframe a seek lands on appears only from the next one |
-| E6.5 | Other scripts work. Emoji show boxes: libass cannot draw Apple's colour font |
+| E6.1 to E6.4, E6.6, E6.7 | Done and tested. After a seek, subtitles from the 10 seconds before are read again; not for network files or broadcast recordings |
+| E6.5 | Done and tested, for eight other scripts and for emoji. libass cannot draw Apple's colour font, so it lays out a square and the system draws the emoji there, upright and without an outline |
 | E7.1 to E7.3, E7.5, E7.8 to E7.12 | Done; the logic, commands and controls are tested |
 | E7.4, E7.7 | Written. Open: a notched display, real media keys and AirPods |
-| E7.6 | Done and tested. Subtitles do not appear in the Picture in Picture window |
+| E7.6 | Done and tested. Subtitles are put into the frames while the window is open, 4 ms for a 4K frame |
 | E7.13 | Not checked: needs an AirPlay device |
-| E8.1 to E8.4 | Done and tested: HTTP, HLS, dropped connections, files still being written, 8K, and a 120 GB file |
-| E8.5 | `XMCFuzz` found no crash in about 18,000 damaged files. Open: running it every night |
-| E8.6 | Decided: go, before 1.0. A prototype works; the move itself is not done |
+| E8.1 to E8.4 | Done and tested: HTTP, HLS, dropped connections, a server that goes away, files still being written, 8K, and a 120 GB file |
+| E8.5 | `XMCFuzz` found no crash in about 18,000 damaged files. `.github/workflows/fuzz.yml` runs it for 30 minutes every night once it is on `main`. Open: a first night |
+| E8.6 | Decided: go, before 1.0 |
+| E8.7, E8.8 | Done and tested. The app reads, decodes and draws subtitles in a sandboxed service: `scripts/check-sandbox.py` checks its limits, its recovery and that every film gets a new process, in the built app, and the player and format tests run through it as well. It costs about 2% of a core more. Open: signing with a Developer ID, with the rest of E11.1 |
 | E9.1 | Done: Apple's frame processors are not worth it now |
 | E9.2, E9.3 | Not built, because of E9.1 |
 | E9.4, E9.5 | Done and tested |
@@ -205,6 +206,8 @@ Story IDs are `E<epic>.<n>`. Each has a "Done when" acceptance check.
 - **E8.4 Large and unusual files.** 8K, very high bitrate, files over 100 GB, files still being written. *Done when:* no memory growth and seeking still works.
 - **E8.5 Fuzzing.** Fuzz the demux/decode entry points. *Done when:* a fuzzer runs nightly with no open crashes.
 - **E8.6 Process isolation (decide).** Evaluate running demux/decode in an XPC service so a malformed file cannot take down or compromise the app. *Done when:* a go/no-go decision with a prototype.
+- **E8.7 Sandboxed decoding.** Read, decode and draw subtitles in XPC services: one for files, which gets a file handle and no network, and one for streams, which gets the network and no files. *Done when:* every format plays as before, and the service can reach neither the user's files nor, for local files, the network.
+- **E8.8 Surviving a crash.** *Done when:* playback goes on at the same place within a second after the service crashes, and a file that crashes it again ends with a message instead of a loop.
 
 ### E9 — Advanced processing (stretch)
 
@@ -247,7 +250,7 @@ Story IDs are `E<epic>.<n>`. Each has a "Done when" acceptance check.
 | HDR behaviour differs between built-in XDR, external HDR and SDR displays | Wrong brightness or colours for some users | Test on all three classes early in E3; compare with QuickTime as reference |
 | Swift overhead or FFmpeg interop friction in hot paths (D4) | Dropped frames at high bitrates | Measure in M1 with E2.10 and E12.3; move hot loops into the C shim if needed |
 | Dolby Vision handling is under-documented | E3.6 slips | Treat as stretch within M3; HDR10 base-layer fallback first |
-| Malformed media as an attack surface | Security issues in a file-opening app | E8.5 fuzzing, E8.6 isolation decision before M4 |
+| Malformed media as an attack surface | Security issues in a file-opening app | E8.5 fuzzing, E8.7 sandboxed decoding |
 
 ## Suggested first two weeks
 

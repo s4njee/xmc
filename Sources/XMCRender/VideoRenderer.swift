@@ -309,7 +309,8 @@ public final class VideoRenderer: @unchecked Sendable {
         return intermediates[slot]
     }
 
-    private func texture(_ buffer: CVPixelBuffer, _ format: MTLPixelFormat, plane: Int) -> CVMetalTexture? {
+    /// A view of the decoder's own memory, not a copy.
+    func texture(_ buffer: CVPixelBuffer, _ format: MTLPixelFormat, plane: Int) -> CVMetalTexture? {
         let planar = CVPixelBufferIsPlanar(buffer)
         var texture: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(

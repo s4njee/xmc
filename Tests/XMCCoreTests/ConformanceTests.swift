@@ -2,7 +2,7 @@ import XCTest
 @testable import XMCCore
 
 /// Plays every clip in samples/media through the whole player: start, run, seek, run on, end.
-final class ConformanceTests: XCTestCase {
+class ConformanceTests: XCTestCase {
     private let media = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/media")
     private static let broken: Set<String> = ["garbage.mp4"]
@@ -190,6 +190,35 @@ final class ConformanceTests: XCTestCase {
         XCTAssertGreaterThan(p.currentTime, 9.8)
     }
 
+    /// Not simply the end of the film: that would count as watched.
+    func testALostServerIsAnErrorAndKeepsThePosition() throws {
+        let normal = MediaFile.longestRetryDelay
+        MediaFile.longestRetryDelay = 1
+        defer { MediaFile.longestRetryDelay = normal }
+        let (port, process) = try server(["--rate", "250000", "--quit-after", "3"])
+        defer { process.terminate() }
+        let p = remote(port, "av1_flac51_24.mkv")
+        defer { p.close() }
+        p.open()
+        XCTAssertEqual(wait(p) { $0 == .playing }, .playing)
+        let state = wait(p, 40) { if case .failed = $0 { return true }; return $0 == .ended }
+        guard case .failed(let reason) = state else { return XCTFail("\(state)") }
+        XCTAssertTrue(reason.contains("connection"), reason)
+        XCTAssertGreaterThan(p.currentTime, 0.5)
+        XCTAssertLessThan(p.currentTime, 9.5)
+    }
+
+    func testAServerThatCannotJumpIsExplained() throws {
+        let (port, process) = try server(["--no-ranges"])
+        defer { process.terminate() }
+        let p = remote(port, "h264_aac_24.mp4") // its index is at the end
+        defer { p.close() }
+        p.open()
+        let state = wait(p) { if case .failed = $0 { return true }; return $0 == .ended }
+        guard case .failed(let reason) = state else { return XCTFail("\(state)") }
+        XCTAssertTrue(reason.contains("jumping"), reason)
+    }
+
     func testLiveStreamingPlaylists() throws {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: media.appendingPathComponent("../hls/plain.m3u8").path), "run scripts/make-samples.sh")
         let (port, process) = try server([], folder: "../hls")
@@ -249,11 +278,12 @@ final class ConformanceTests: XCTestCase {
         defer { p.close() }
         p.open()
         XCTAssertEqual(wait(p) { $0 == .playing }, .playing)
-        p.setSpeed(4)
+        let speed = ProcessInfo.processInfo.environment["XMC_SOAK_SPEED"].flatMap(Double.init) ?? 4
+        p.setSpeed(speed)
         usleep(10_000_000)
         let start = footprint(), began = Date(), from = p.clock.time()
         var most = start, worstPicture = 0.0, next = Date(), lastLoop = Date(), late = 0, total = 0
-        let limit = ProcessInfo.processInfo.environment["XMC_SOAK_SECONDS"].flatMap(Double.init) ?? 3600
+        let limit = ProcessInfo.processInfo.environment["XMC_SOAK_SECONDS"].flatMap(Double.init) ?? 14_400 / speed
         while p.currentState != .ended, Date().timeIntervalSince(began) < limit {
             let now = p.clock.time() // stand in for the display
             let pause = Date().timeIntervalSince(lastLoop) // this thread's own stalls are not the player's fault
@@ -262,9 +292,9 @@ final class ConformanceTests: XCTestCase {
                 let behind = now - due.frame.pts
                 worstPicture = max(worstPicture, behind)
                 total += 1
-                if behind > 0.4 { // 100 ms of real time
+                if behind > 0.1 * speed { // 100 ms of real time
                     late += 1
-                    print(String(format: "SOAK late at %.1f s: picture %.0f ms behind, this thread paused %.0f ms, %d frames and %d packets queued", now, behind * 250, pause * 1000, p.queues.frames, p.queues.videoPackets))
+                    print(String(format: "SOAK late at %.1f s: picture %.0f ms behind, this thread paused %.0f ms, %d frames and %d packets queued", now, behind / speed * 1000, pause * 1000, p.queues.frames, p.queues.videoPackets))
                 }
             }
             usleep(8000)
@@ -275,7 +305,7 @@ final class ConformanceTests: XCTestCase {
         }
         let real = Date().timeIntervalSince(began)
         print(String(format: "SOAK done: %.0f s of film in %.0f s, memory %.1f -> %.1f MB (most %.1f), picture late by at most %.0f ms, underrun %d, late %d of %d", p.currentTime - from, real, start, footprint(), most, worstPicture * 1000, p.underrunFrames, late, total))
-        if limit >= 3600 { XCTAssertEqual(p.currentState, .ended) }
+        if ProcessInfo.processInfo.environment["XMC_SOAK_SECONDS"] == nil { XCTAssertEqual(p.currentState, .ended) }
         XCTAssertLessThan(most, start + 40)
     }
 }

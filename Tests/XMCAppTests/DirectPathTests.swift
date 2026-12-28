@@ -25,10 +25,10 @@ final class DirectPathTests: XCTestCase {
 
     private func until(_ what: String, _ seconds: Double = 5, _ condition: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
-        while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        while !condition() && Date() < end { pump(0.01) }
         XCTAssertTrue(condition(), "never happened: \(what)")
     }
-    private func run(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    private func run(_ seconds: Double) { pump(seconds) }
 
     /// The buffer the system is showing, if the window is really on screen.
     private func displayed(_ c: PlayerWindowController) -> CVPixelBuffer? {
@@ -53,6 +53,8 @@ final class DirectPathTests: XCTestCase {
     func testSwitchingKeepsPictureAndPosition() throws {
         let c = try open("h264_aac_24.mp4", "--direct"), p = try XCTUnwrap(c.player)
         defer { c.close() }
+        c.window?.level = .floating // the system draws nothing in a covered window
+        c.window?.orderFrontRegardless()
         until("direct") { c.view.isDirect }
         run(0.5)
         for zoom in [1.5, 1, 1.5, 1] {
@@ -136,5 +138,34 @@ final class DirectPathTests: XCTestCase {
         c.run(.pictureInPicture)
         until("back in the window", 6) { !c.pip.isActive && !c.view.isDirect }
         XCTAssertNotNil(c.view.currentFrame)
+    }
+
+    func testPictureInPictureShowsSubtitles() throws {
+        let c = try open("subs.mkv", "--metal"), p = try XCTUnwrap(c.player)
+        defer { c.close() }
+        p.selectSubtitle(p.subtitles.tracks.first?.id)
+        c.run(.pictureInPicture)
+        until("Picture in Picture", 6) { c.pip.isActive }
+        guard c.pip.isActive else { return }
+        p.seek(to: 0.5)
+        until("no subtitle yet", 2) { p.currentTime < 0.9 }
+        XCTAssertFalse(c.view.hasDirectSubtitle)
+        until("a subtitle in the frames", 4) { c.view.burntFrames > 10 }
+        XCTAssertFalse(c.view.hasDirectSubtitle, "it would be there twice")
+        // While paused, turning them off and on changes the picture that is there.
+        p.seek(to: 1.5)
+        c.run(.playPause)
+        until("paused") { p.currentState == .paused && abs((c.view.currentFrame?.pts ?? 0) - 1.5) < 0.4 }
+        run(0.3)
+        let count = c.view.burntFrames
+        run(0.3)
+        XCTAssertEqual(c.view.burntFrames, count, "nothing is drawn again without a reason")
+        p.selectSubtitle(nil)
+        run(0.3)
+        XCTAssertEqual(c.view.burntFrames, count)
+        p.selectSubtitle(p.subtitles.tracks.first?.id)
+        until("the subtitle is back") { c.view.burntFrames > count }
+        c.run(.pictureInPicture)
+        until("back in the window", 6) { !c.pip.isActive && !c.view.isDirect }
     }
 }

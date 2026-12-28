@@ -1,0 +1,31 @@
+name: Fuzz
+# Feeds damaged files to the demuxer and decoders every night. Fails if one crashes or hangs them,
+# and keeps those files with the run.
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to run
+        default: '1800'
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ffmpeg libass
+      - run: ./scripts/make-samples.sh
+      - run: swift build -c release --product XMCFuzz
+      - run: $(swift build -c release --show-bin-path)/XMCFuzz "$SECONDS_TO_RUN" samples/media crashes
+        env:
+          SECONDS_TO_RUN: ${{ inputs.seconds || '1800' }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crashes
+          path: crashes
+          if-no-files-found: ignore
