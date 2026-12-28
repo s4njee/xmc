@@ -250,6 +250,34 @@ final class IsolationTests: XCTestCase {
         }
     }
 
+    /// The loss can be noticed before the player hears that the file is open.
+    func testACrashRightAfterOpeningIsNotMissed() throws {
+        for again in [false, true] {
+            for _ in 0..<15 {
+                let p = try player("h264_aac_24.mp4")
+                defer { RemotePipeline.didOpen = {}; p.close() }
+                if again {
+                    p.open()
+                    XCTAssertTrue(wait(p) { $0 == .playing })
+                }
+                var crashed = false
+                RemotePipeline.didOpen = {
+                    if crashed { return }
+                    crashed = true
+                    Host.shared.crash()
+                    usleep(20_000)
+                }
+                if again { Host.shared.crash() } else { p.open() }
+                usleep(100_000)
+                XCTAssertTrue(wait(p, 5) { $0 == .playing }, "again: \(again)")
+                XCTAssertTrue(crashed)
+                let now = p.clock.time()
+                usleep(200_000)
+                guard p.clock.time() > now else { return XCTFail("stands still, again: \(again)") }
+            }
+        }
+    }
+
     /// The service ends itself then. Previews alone must not keep it for the next film.
     func testTheServiceIsDoneWhenItsFilmCloses() throws {
         let done = DispatchSemaphore(value: 0)

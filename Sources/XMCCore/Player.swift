@@ -142,6 +142,8 @@ public final class Player: @unchecked Sendable {
                 guard !self.flags.withLock({ self.closed }), self.pipeline === pipeline else { return }
                 do {
                     let file = try result.get()
+                    // `lost` leaves this to us as long as the file is not open.
+                    if (pipeline as? RemotePipeline)?.wasLost == true { throw ServiceLost() }
                     if self.recovery == nil { try self.finishOpening(file, device) } else { self.finishRecovery() }
                 } catch is ServiceLost where retries > 0 {
                     pipeline.close()

@@ -131,6 +131,9 @@ final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked 
         isolation.giveBack(slot)
     }
 
+    /// For tests.
+    static var didOpen: () -> Void = {}
+
     /// For tests: which process does the work.
     var processIdentifier: pid_t { connection.processIdentifier }
 
@@ -160,11 +163,14 @@ final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked 
         let reply = try opened.wait()!.get()
         guard let service else { throw ServiceLost() }
         subtitles.attach(service, reply.tracks) { [weak self] in self?.client.subtitlesChanged() }
+        Self.didOpen()
         return PipelineOpened(info: reply.info, hasVideo: reply.hasVideo, audioStream: reply.audioStream)
     }
 
     func restart(_ request: Restart) { service?.restart(Wire.encode(request)) }
     var status: PipelineStatus { lock.withLock { known } }
+    /// Set before `onLost` is called.
+    var wasLost: Bool { lock.withLock { isLost } }
     func cancel() {
         opened.give(.failure(ServiceLost())) // without relying on the service
         service?.cancel()
@@ -337,8 +343,11 @@ final class RemoteSubtitles: @unchecked Sendable {
         case .success(let image): return image
         case .failure(let pending):
             if let image = pending.answer.wait(0.03) { return image }
-            pending.isLate = true
-            return lock.withLock { last }
+            return lock.withLock {
+                if let image = pending.answer.wait(0) { return image } // just now
+                pending.isLate = true
+                return last
+            }
         }
     }
 
@@ -369,20 +378,21 @@ final class RemoteSubtitles: @unchecked Sendable {
     }
 
     private func received(_ key: Key, _ asked: Int, _ request: Pending, _ id: Int, _ shape: Data?, _ pixels: Data?) {
-        let (image, isCurrent, onLate) = lock.withLock { () -> (SubtitleImage?, Bool, () -> Void) in
+        // The answer is given under the lock, so that whoever stops waiting knows whether to be told.
+        let announce = lock.withLock { () -> (() -> Void)? in
             pending.removeAll { $0.request === request }
             var image = pictures.first { $0.id == id }?.image
             if image == nil, id != 0, let shape = Wire.decode(SubtitleShape.self, shape), let pixels {
                 image = SubtitleImage(shape, pixels)
                 if let image { pictures = pictures.suffix(3) + [(id, image)] }
             }
-            guard asked == revision else { return (image, false, self.onLate) }
+            request.answer.give(image)
+            guard asked == revision else { return onLate }
             cache = cache.suffix(3) + [(key, image)]
             last = image
-            return (image, true, self.onLate)
+            return request.isLate ? onLate : nil
         }
-        request.answer.give(image)
-        if request.isLate || !isCurrent { onLate() }
+        announce?()
     }
 }
 
