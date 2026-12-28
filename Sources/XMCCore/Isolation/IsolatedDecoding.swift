@@ -1,29 +1,65 @@
 import CoreVideo
 import Foundation
 import IOSurface
+import QuartzCore
 
 /// Reading, decoding and subtitles in a sandboxed service, so that a malicious or damaged file
 /// can neither reach the user's data nor take the app down.
+///
+/// Every film gets a process of its own, so that a file that has taken one over never sees the
+/// next. macOS starts a service again only 10 seconds after its last start, so the app has several
+/// copies of it and takes them in turns.
 public final class IsolatedDecoding: @unchecked Sendable {
-    private let connect: (_ network: Bool) -> NSXPCConnection
+    /// One copy of the service.
+    final class Slot {
+        fileprivate let connect: () -> NSXPCConnection
+        fileprivate var started = -Double.infinity, users = 0 // under `lock`
+        fileprivate init(_ connect: @escaping () -> NSXPCConnection) { self.connect = connect }
+    }
+    private let lock = NSLock()
+    private let files: [Slot], network: [Slot]
+    private var latest: Slot?
 
     /// The services inside this app, or nil when it was built without them.
     public static let bundled: IsolatedDecoding? = {
-        guard let id = Bundle.main.bundleIdentifier, let folder = Bundle.main.builtInPlugInsURL?.deletingLastPathComponent().appendingPathComponent("XPCServices") else { return nil }
-        let names = (files: id + ".decoder", network: id + ".network-decoder")
-        guard [names.files, names.network].allSatisfy({ FileManager.default.fileExists(atPath: folder.appendingPathComponent($0 + ".xpc").path) }) else { return nil }
-        return IsolatedDecoding { NSXPCConnection(serviceName: $0 ? names.network : names.files) }
+        guard let id = Bundle.main.bundleIdentifier, let folder = Bundle.main.builtInPlugInsURL?.deletingLastPathComponent().appendingPathComponent("XPCServices"),
+              let services = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
+        func slots(_ kind: String) -> [Slot] {
+            services.filter { $0.hasPrefix("\(id).\(kind)-") && $0.hasSuffix(".xpc") }.sorted().map { file in
+                Slot { NSXPCConnection(serviceName: String(file.dropLast(4))) }
+            }
+        }
+        let files = slots("decoder"), network = slots("network-decoder")
+        return files.isEmpty || network.isEmpty ? nil : IsolatedDecoding(files, network)
     }()
 
     /// What new options begin with. Tests change it to send everything through a service.
     static var standard: IsolatedDecoding?
 
     /// For tests: a host in this process, so without a sandbox.
-    init(_ endpoint: NSXPCListenerEndpoint) { connect = { _ in NSXPCConnection(listenerEndpoint: endpoint) } }
-    private init(_ connect: @escaping (Bool) -> NSXPCConnection) { self.connect = connect }
+    init(_ endpoint: NSXPCListenerEndpoint) {
+        files = [Slot { NSXPCConnection(listenerEndpoint: endpoint) }]
+        network = files
+    }
+    private init(_ files: [Slot], _ network: [Slot]) { (self.files, self.network) = (files, network) }
 
-    func connection(for url: URL) -> NSXPCConnection {
-        let connection = connect(!url.isFileURL)
+    /// The copy for the next film: an unused one, and of these the one that started longest ago.
+    fileprivate func take(for url: URL) -> Slot {
+        lock.withLock {
+            let slot = (url.isFileURL ? files : network).min { ($0.users, $0.started) < ($1.users, $1.started) }!
+            slot.users += 1
+            slot.started = CACurrentMediaTime()
+            if url.isFileURL { latest = slot }
+            return slot
+        }
+    }
+    fileprivate func giveBack(_ slot: Slot) { lock.withLock { slot.users -= 1 } }
+
+    /// Previews come from the process that plays the film.
+    fileprivate var slotForPreviews: Slot { lock.withLock { latest ?? files[0] } }
+
+    fileprivate func connection(to slot: Slot) -> NSXPCConnection {
+        let connection = slot.connect()
         connection.remoteObjectInterface = Wire.service
         return connection
     }
@@ -58,6 +94,8 @@ private func openForReading(_ url: URL) throws -> FileHandle {
 final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked Sendable {
     private let url: URL
     private let connection: NSXPCConnection
+    private let isolation: IsolatedDecoding
+    private let slot: IsolatedDecoding.Slot
     private let subtitles: RemoteSubtitles
     private let client: PipelineClient
     private let onLost: (RemotePipeline) -> Void
@@ -76,7 +114,9 @@ final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked 
         self.subtitles = subtitles
         self.client = client
         self.onLost = onLost
-        connection = isolation.connection(for: url)
+        self.isolation = isolation
+        slot = isolation.take(for: url)
+        connection = isolation.connection(to: slot)
         super.init()
         connection.exportedInterface = Wire.client
         connection.exportedObject = Unretained(self)
@@ -86,7 +126,10 @@ final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked 
         service?.stayAwake {}
     }
 
-    deinit { connection.invalidate() }
+    deinit {
+        connection.invalidate()
+        isolation.giveBack(slot)
+    }
 
     /// For tests: which process does the work.
     var processIdentifier: pid_t { connection.processIdentifier }
@@ -133,7 +176,8 @@ final class RemotePipeline: NSObject, MediaPipeline, DecodingClient, @unchecked 
         opened.give(.failure(ServiceLost()))
         if !wasLost {
             service?.close { [closing] in closing.give(()) }
-            _ = closing.wait(2) // a service that hangs is left to its fate
+            // It ends itself, also when it hangs. If not even that works, nothing in it runs any more.
+            if closing.wait(2) == nil, case let process = processIdentifier, process > 0, process != getpid() { kill(process, SIGKILL) }
         }
         connection.invalidate()
         pictures.sync {}
@@ -363,7 +407,7 @@ final class RemotePreviews: @unchecked Sendable {
     func grab(_ time: Double) -> VideoFrame? {
         if connection == nil {
             guard let file = try? openForReading(url) else { return nil }
-            let new = isolation.connection(for: url)
+            let new = isolation.connection(to: isolation.slotForPreviews)
             new.exportedInterface = Wire.client
             new.resume()
             (new.remoteObjectProxy as? DecodingService)?.openPreviews(url, file: file)

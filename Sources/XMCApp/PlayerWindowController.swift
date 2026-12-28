@@ -178,6 +178,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     func open(_ urls: [URL]) {
         playlist = Playlist(opening: urls)
         if let url = playlist.current { play(url) }
+        if let each = arguments.each {
+            Timer.scheduledTimer(withTimeInterval: each, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { if let self, let next = self.playlist.next { self.play(next) } }
+            }
+        }
     }
 
     private var isolation: IsolatedDecoding? { arguments.inProcess ? nil : .bundled }

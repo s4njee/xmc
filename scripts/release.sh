@@ -28,13 +28,14 @@ if [ "$OLDEST" != "$CLAIMED" ]; then
 fi
 
 # Symbols, to make sense of crash reports later. They stay out of the disk image.
-dsymutil "$APP/Contents/MacOS/xmc" "$APP/Contents/XPCServices/dev.xmc.player.decoder.xpc/Contents/MacOS/XMCDecoder" -o "build/xmc-$VERSION.dSYM" 2>/dev/null
+dsymutil "$APP/Contents/MacOS/xmc" "$APP/Contents/XPCServices/dev.xmc.player.decoder-1.xpc/Contents/MacOS/XMCDecoder" -o "build/xmc-$VERSION.dSYM" 2>/dev/null
 stamp=(--timestamp); [ "$IDENTITY" = - ] && stamp=(--timestamp=none)
 for lib in "$APP"/Contents/Frameworks/*.dylib; do
   [ -L "$lib" ] || codesign --force --options runtime "${stamp[@]}" --sign "$IDENTITY" "$lib"
 done
-for kind in decoder network-decoder; do
-  codesign --force --options runtime "${stamp[@]}" --entitlements "scripts/$kind.entitlements" --sign "$IDENTITY" "$APP/Contents/XPCServices/dev.xmc.player.$kind.xpc"
+for service in "$APP"/Contents/XPCServices/*.xpc; do
+  kind="$(basename "$service" .xpc)"; kind="${kind#dev.xmc.player.}"
+  codesign --force --options runtime "${stamp[@]}" --entitlements "scripts/${kind%-*}.entitlements" --sign "$IDENTITY" "$service"
 done
 codesign --force --options runtime "${stamp[@]}" --entitlements scripts/entitlements.plist --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"

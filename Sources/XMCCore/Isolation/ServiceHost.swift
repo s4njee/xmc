@@ -5,6 +5,17 @@ import IOSurface
 /// The service's side: accepts connections and runs a pipeline for each.
 public final class DecodingHost: NSObject, NSXPCListenerDelegate {
     private let listener: NSXPCListener
+    private let lock = NSLock()
+    private var players = 0
+
+    /// Called when the last player has closed, or did not manage to within a second and a half.
+    /// The service ends itself here: a file that has taken it over must not see the next one.
+    public var onIdle: () -> Void = {}
+
+    fileprivate func playerOpened() { lock.withLock { players += 1 } }
+    fileprivate func playerClosed() { if lock.withLock({ players -= 1; return players == 0 }) { onIdle() } }
+    /// Only previews had been here.
+    fileprivate func previewsClosed() { if lock.withLock({ players == 0 }) { onIdle() } }
 
     /// `NSXPCListener.service()` in the service itself; an anonymous one for tests.
     public init(_ listener: NSXPCListener) {
@@ -17,7 +28,7 @@ public final class DecodingHost: NSObject, NSXPCListenerDelegate {
     public func run() { listener.resume() }
 
     public func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        let session = Session(connection)
+        let session = Session(connection, self)
         connection.exportedInterface = Wire.service
         connection.remoteObjectInterface = Wire.client
         connection.exportedObject = session
@@ -72,7 +83,10 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
     private var awake: (() -> Void)?
     private var batch = (generation: -1, sent: 0, count: 0, samples: Data()) // under `lock`
 
-    init(_ connection: NSXPCConnection) { self.connection = connection }
+    private weak var host: DecodingHost?
+    private var isCounted = false, hasPreviews = false // under `lock`
+
+    init(_ connection: NSXPCConnection, _ host: DecodingHost) { (self.connection, self.host) = (connection, host) }
 
     private var app: DecodingClient? {
         connection?.remoteObjectProxyWithErrorHandler { [weak self] _ in self?.shutDown() } as? DecodingClient
@@ -94,7 +108,8 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
             return reply(nil, "No file")
         }
         let pipeline = LocalPipeline(source: source, subtitles: subtitles, client: self)
-        guard lock.withLock({ if isShut || self.pipeline != nil { return false }; self.pipeline = pipeline; return true }) else { return reply(nil, "Closed") }
+        guard lock.withLock({ if isShut || self.pipeline != nil { return false }; self.pipeline = pipeline; isCounted = true; return true }) else { return reply(nil, "Closed") }
+        host?.playerOpened()
         // Elsewhere, so that `cancel` can still come in.
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             do {
@@ -124,12 +139,18 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
             defer { self.pipeline = nil }
             return self.pipeline
         }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.5) { self.leave() } // it hangs
         pictures.shut()
         sound.shut()
         lock.withLock { reporter }?.stop()
         pipeline?.cancel()
         pipeline?.close()
         lock.withLock { () -> (() -> Void)? in defer { awake = nil }; return awake }?()
+        if pipeline != nil { leave() } else if lock.withLock({ hasPreviews }) { host?.previewsClosed() }
+    }
+
+    private func leave() {
+        if lock.withLock({ defer { isCounted = false }; return isCounted }) { host?.playerClosed() }
     }
 
     func selectSubtitle(_ track: Int32) { subtitles.select(track < 0 ? nil : track) }
@@ -164,6 +185,7 @@ private final class Session: NSObject, DecodingService, PipelineClient, @uncheck
     func openPreviews(_ url: URL, file: FileHandle) {
         var source = MediaSource(url: url), left: FileHandle? = file
         source.handles = { defer { left = nil }; return left }
+        lock.withLock { hasPreviews = true }
         previewing.async { self.grabber = FrameGrabber(source) }
     }
 

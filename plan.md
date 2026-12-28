@@ -87,7 +87,7 @@ Decisions with their measurements are in [docs/decisions.md](docs/decisions.md).
 | E8.1 to E8.4 | Done and tested: HTTP, HLS, dropped connections, a server that goes away, files still being written, 8K, and a 120 GB file |
 | E8.5 | `XMCFuzz` found no crash in about 18,000 damaged files. `.github/workflows/fuzz.yml` runs it for 30 minutes every night once it is on `main`. Open: a first night |
 | E8.6 | Decided: go, before 1.0 |
-| E8.7, E8.8 | Done and tested. The app reads, decodes and draws subtitles in a sandboxed service: `scripts/check-sandbox.py` checks its limits and its recovery in the built app, and the player and format tests run through it as well. It costs about 2% of a core more. Open: signing with a Developer ID, with the rest of E11.1 |
+| E8.7, E8.8 | Done and tested. The app reads, decodes and draws subtitles in a sandboxed service: `scripts/check-sandbox.py` checks its limits, its recovery and that every film gets a new process, in the built app, and the player and format tests run through it as well. It costs about 2% of a core more. Open: signing with a Developer ID, with the rest of E11.1 |
 | E9.1 | Done: Apple's frame processors are not worth it now |
 | E9.2, E9.3 | Not built, because of E9.1 |
 | E9.4, E9.5 | Done and tested |

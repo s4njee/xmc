@@ -23,15 +23,16 @@ fi
 if [ -d Vendor/libass/lib ]; then
   cp -R Vendor/libass/lib/*.dylib "$APP/Contents/Frameworks/"
 fi
-# The service that reads and decodes files, once without and once with the network.
-for kind in decoder network-decoder; do
-  XPC="$APP/Contents/XPCServices/dev.xmc.player.$kind.xpc"
+# The service that reads and decodes files, without and with the network. Every film gets a new
+# process, and macOS starts each service only every 10 seconds, so there are several copies.
+for name in decoder-1 decoder-2 decoder-3 decoder-4 network-decoder-1 network-decoder-2; do
+  XPC="$APP/Contents/XPCServices/dev.xmc.player.$name.xpc"
   mkdir -p "$XPC/Contents/MacOS"
   cp "$PRODUCTS/XMCDecoder" "$XPC/Contents/MacOS/"
   cp scripts/Service-Info.plist "$XPC/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.xmc.player.$kind" "$XPC/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.xmc.player.$name" "$XPC/Contents/Info.plist"
   [ ! -d Vendor/ffmpeg/lib ] || install_name_tool -add_rpath @executable_path/../../../../Frameworks "$XPC/Contents/MacOS/XMCDecoder"
-  codesign --force --sign - --entitlements "scripts/$kind.entitlements" "$XPC"
+  codesign --force --sign - --entitlements "scripts/${name%-*}.entitlements" "$XPC"
 done
 codesign --force --sign - "$APP"
 echo "Built $APP"

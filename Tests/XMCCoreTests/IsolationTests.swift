@@ -12,6 +12,10 @@ private final class Host: NSObject, NSXPCListenerDelegate {
     private let lock = NSLock()
     private var connections: [NSXPCConnection] = []
     let isolation: IsolatedDecoding
+    var onIdle: () -> Void {
+        get { host.onIdle }
+        set { host.onIdle = newValue }
+    }
 
     private override init() {
         host = DecodingHost(listener)
@@ -244,6 +248,20 @@ final class IsolationTests: XCTestCase {
             p.close()
             XCTAssertLessThan(Date().timeIntervalSince(start), 3)
         }
+    }
+
+    /// The service ends itself then. Previews alone must not keep it for the next film.
+    func testTheServiceIsDoneWhenItsFilmCloses() throws {
+        let done = DispatchSemaphore(value: 0)
+        Host.shared.onIdle = { done.signal() }
+        defer { Host.shared.onIdle = {} }
+        let p = try player("h264_aac_24.mp4"), previews = FrameGrabber(url: p.url, isolation: isolation)
+        p.open()
+        XCTAssertTrue(wait(p) { $0 == .playing })
+        XCTAssertNotNil(previews.grab(1))
+        XCTAssertEqual(done.wait(timeout: .now()), .timedOut)
+        p.close()
+        XCTAssertEqual(done.wait(timeout: .now()), .success, "before `close` returns")
     }
 
     func testSubtitlesLookTheSame() throws {

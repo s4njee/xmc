@@ -2,7 +2,7 @@
 """Checks in the built app that files are decoded in a sandbox, and that a crash there does no harm.
 Usage: scripts/check-sandbox.py [FILE]    The file must last 10 seconds.
 """
-import ctypes, json, os, signal, subprocess, sys, tempfile, time
+import ctypes, glob, json, os, signal, subprocess, sys, tempfile, time
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 clip = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else root + "/samples/media/h264_aac_24.mp4"
@@ -86,7 +86,7 @@ def stream():
         with tempfile.TemporaryDirectory() as folder:
             copy = folder + "/xmc.app"
             subprocess.run(["cp", "-R", root + "/build/xmc.app", copy], check=True)
-            for args in [["--entitlements", root + "/scripts/decoder.entitlements", copy + "/Contents/XPCServices/dev.xmc.player.network-decoder.xpc"], [copy]]:
+            for args in [["--entitlements", root + "/scripts/decoder.entitlements", *glob.glob(copy + "/Contents/XPCServices/dev.xmc.player.network-decoder-*.xpc")], [copy]]:
                 subprocess.run(["codesign", "--force", "--sign", "-", *args], check=True, stderr=subprocess.DEVNULL)
             # It tries again for 11 seconds before it gives up.
             subprocess.run([copy + "/Contents/MacOS/xmc", "--mute", "--exit-after", "16", "--stats-json", report, address], stderr=subprocess.DEVNULL)
@@ -97,7 +97,30 @@ def stream():
         port.terminate()
 
 
+def several(freeze):
+    """Every film gets a new process, and one that no longer reacts is ended."""
+    old, report, seen = services(), tempfile.mktemp(), []
+    p = subprocess.Popen([app, "--mute", "--each", "3", "--exit-after", "8", "--stats-json", report, clip, root + "/samples/media/two_tracks.mkv", root + "/samples/media/movie.mp4"], stderr=subprocess.DEVNULL)
+    overlap = False
+    while p.poll() is None:
+        now = services() - old
+        overlap = overlap or len(now) > 1
+        for pid in now - set(seen):
+            seen.append(pid)
+            if freeze and len(seen) == 1:
+                time.sleep(1.5)
+                os.kill(pid, signal.SIGSTOP)
+        time.sleep(0.02)
+    state = json.load(open(report))["state"]; os.remove(report)
+    time.sleep(0.5)
+    what = "after one that froze, the next films play" if freeze else "three films, three processes, one at a time"
+    check(f"{what}: {len(seen)} processes, {state}", len(seen) == 3 and not overlap and state == "playing")
+    check("nothing is left behind", not services() - old)
+
+
 play(0)
+several(False)
+several(True)
 stream()
 play(1)
 play(2)

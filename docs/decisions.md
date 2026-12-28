@@ -39,8 +39,14 @@ not remove it.
 in the same process, `RemotePipeline` in a service. The app uses the service; the Swift package
 and the C interface decode in their host's process unless told otherwise.
 
-- There are two services with the same program. The one for files has no network. The one for
-  streams has the network, and no access to files.
+- There are two kinds of service with the same program. The one for files has no network. The one
+  for streams has the network, and no access to files.
+- Every film gets a new process, which ends when the film closes, so a file that has taken one
+  over cannot watch the next. macOS starts a service again only 10 seconds after its last start.
+  The app therefore contains four copies for files and two for streams, 1.4 MB each, and takes them
+  in turns. Only the fifth film within 10 seconds has to wait.
+- A service that hangs ends itself 1.5 s after its film closes. If it is completely frozen, the app
+  ends it after 2 s.
 - The app opens a file and passes on a read-only handle. Pictures come back as IOSurfaces, without
   copying. The app checks sizes, formats and numbers before it uses anything from a service.
 - The first picture appears as fast as before, in about 0.6 s from launch. For that, the app keeps
